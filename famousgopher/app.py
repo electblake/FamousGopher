@@ -1,7 +1,6 @@
 import json
 import sys
 from datetime import date
-from html import escape
 
 import qt_themes
 from platformdirs import user_config_path, user_data_path
@@ -10,48 +9,16 @@ from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextBrowser,
+    QTabWidget,
     QVBoxLayout, QWidget,
 )
 
 from .graph import GraphPanel
 from .library import Library
 from .person_choice import PersonChoice, person_labels
+from .profile_properties import ProfileProperties
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
-
-FIELDS = {
-    "birthDate": "Birth date", "deathDate": "Death date", "jobTitle": "Professions",
-    "description": "Biography",
-}
-
-
-def person_html(person):
-    parts = [f'<h2>{escape(person["name"])}</h2>']
-    for label, value in person["personal_details"].items():
-        text = field_text(value)
-        parts.append(f"<p><b>{escape(label)}</b><br>{text}</p>")
-    for key, value in person["facts"].items():
-        if (key == "birthDate" and "Born" in person["personal_details"]
-                or key == "deathDate" and "Died" in person["personal_details"]):
-            continue
-        parts.append(f"<p><b>{FIELDS[key]}</b><br>{field_text(value)}</p>")
-    if person["official_sites"]:
-        parts.append("<h3>Official sites</h3>")
-    for site in person["official_sites"]:
-        url = escape(site["url"])
-        label = escape(site["label"])
-        if label and label != url:
-            parts.append(f"<b>{label}</b><br>")
-        parts.append(f'<a href="{url}">{url}</a><br>')
-    return "".join(parts)
-
-
-def field_text(value):
-    if isinstance(value, list):
-        value = ", ".join(map(str, value))
-    return escape(str(value).replace(" · ", ", "))
-
 
 class Window(QMainWindow):
     def __init__(self, root, settings):
@@ -104,15 +71,14 @@ class Window(QMainWindow):
         self.view_menu.addAction(self.profiles.toggleViewAction())
         self.profiles.open_requested.connect(
             lambda path: self.run_worker("open", path, "about:blank"))
-        self.details = QTextBrowser()
-        self.details.setOpenExternalLinks(True)
+        self.details = ProfileProperties()
         person_panel = QWidget()
         person_layout = QVBoxLayout(person_panel)
         person_layout.setContentsMargins(0, 0, 0, 0)
         person_layout.addWidget(self.details)
         self.merge_button = button("Merge duplicate…", self.merge_selected)
         person_layout.addWidget(self.merge_button)
-        self.person_dock = self.dock("Person", "person", person_panel, Qt.RightDockWidgetArea)
+        self.person_dock = self.dock("Profile", "person", person_panel, Qt.RightDockWidgetArea)
         self.graph.view.focused.connect(self.graph_focused)
         self.splitDockWidget(self.people_dock, self.person_dock, Qt.Vertical)
         self.output = QPlainTextEdit(readOnly=True)
@@ -290,11 +256,11 @@ class Window(QMainWindow):
         self.shown_person = person_id
         self.select_history(person_id)
         if person_id is None:
-            self.details.clear()
+            self.details.set_person(None)
             self.merge_button.hide()
             return
         person = self.library.person(person_id)
-        self.details.setHtml(person_html(person))
+        self.details.set_person(person)
         self.merge_button.setVisible(self.library.has_other_person(person_id))
         return person
 

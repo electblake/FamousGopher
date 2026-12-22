@@ -14,7 +14,7 @@ Select a browser profile to activate it. Double-click to rename. Close the profi
 
 Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Open **Find more…**, choose the **Dataset folder…**, and search. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
 
-Select nodes in Graph or choose a connected record from **Main cast** or **Credits**. Person selections update the Person panel.
+Select nodes in Graph or choose a connected record from **Main cast** or **Credits**. Person selections update **Profile**.
 
 To focus a saved person in Graph, select the person in **People** and click **Add to Graph**. The same action is available by right-clicking the person’s row.
 

@@ -13,6 +13,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox
 
 from famousgopher.app import Window
@@ -35,6 +36,15 @@ HTML = """
 """
 
 
+def profile_rows(window):
+    return {window.details.item(row, 0).text(): window.details.item(row, 1).text()
+            for row in range(window.details.rowCount())}
+
+
+def profile_text(window):
+    return "\n".join(profile_rows(window).values())
+
+
 class FamousGopherTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -51,10 +61,56 @@ class FamousGopherTests(unittest.TestCase):
         window = self.window
         self.assertFalse(window.activity.isVisible())
         self.assertEqual(window.findChildren(QComboBox), [])
-        self.assertEqual(window.details.toPlainText(), "")
-        window.details.setText("Result")
+        self.assertEqual(profile_text(window), "")
+        window.details.add_property("Name", "Result")
         window.clear()
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
+
+    def test_profile_property_view_preserves_layout_and_value_actions(self):
+        window = self.window
+        table = window.details
+        self.assertEqual(window.person_dock.windowTitle(), "Profile")
+        self.assertEqual(window.person_dock.toggleViewAction().text(), "Profile")
+        self.assertEqual(table.rowCount(), 0)
+        self.assertEqual([table.horizontalHeaderItem(i).text() for i in range(2)], ["Property", "Value"])
+
+        website = "https://example.org/" + "longpathsegment" * 10
+        biography = "<First paragraph>\n" + "A longer biography that should wrap in the dock. " * 8
+        person_id = window.save_person({
+            "id": "nm1234567", "name": "Renée Example", "url": PROFILE, "scanned": "2026-12-22",
+            "personal_details": {"Born": "May 21, 1978, Montréal, Québec", "Height": "", "Piercings": False},
+            "facts": {"birthDate": "1978-05-20", "description": biography,
+                      "jobTitle": ["Actor", "Writer"]},
+            "official_sites": [{"label": "Website", "url": website}],
+        })
+        self.assertEqual(profile_rows(window), {
+            "Name": "Renée Example", "Birthplace": "Montréal, Québec", "Piercings": "No", "Birth date": "1978-05-20",
+            "Biography": biography.strip(), "Professions": "Actor\nWriter", "Official sites": website,
+        })
+        table.resizeRowsToContents()
+        self.assertGreater(table.rowHeight(4), table.rowHeight(0))
+        self.assertGreater(table.rowHeight(6), table.rowHeight(0))
+        table.setCurrentCell(4, 1)
+        QTest.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(QApplication.clipboard().text(), biography.strip())
+        table.setCurrentCell(6, 1)
+        with patch.object(QDesktopServices, "openUrl") as open_url:
+            QTest.keyClick(table, Qt.Key_Return)
+        self.assertEqual(open_url.call_args.args[0].toString(), website)
+
+        window.add_person_to_graph(person_id)
+        self.assertEqual(profile_rows(window)["Name"], "Renée Example")
+        window.person_dock.setWindowTitle("Person")
+        window.addDockWidget(Qt.LeftDockWidgetArea, window.person_dock)
+        window.person_dock.hide()
+        window.close()
+        reopened = Window(self.root, self.settings)
+        self.addCleanup(reopened.close)
+        reopened.show()
+        self.assertEqual(reopened.dockWidgetArea(reopened.person_dock), Qt.LeftDockWidgetArea)
+        self.assertFalse(reopened.person_dock.isVisible())
+        self.assertEqual(reopened.person_dock.toggleViewAction().text(), "Profile")
+        self.assertEqual(reopened.people_dock.windowTitle(), "People")
 
     def test_provider_dock_controls_search(self):
         window = self.window
@@ -99,17 +155,17 @@ class FamousGopherTests(unittest.TestCase):
 
         QTest.mouseClick(history.viewport(), Qt.LeftButton, pos=history.visualItemRect(history.item(0)).center())
         self.assertEqual(window.shown_person, second)
-        self.assertIn("1985-02-02", window.details.toPlainText())
+        self.assertIn("1985-02-02", profile_text(window))
         QTest.keyClick(history, Qt.Key_Down)
         self.assertEqual(window.shown_person, first)
-        self.assertIn("1980-01-01", window.details.toPlainText())
+        self.assertIn("1980-01-01", profile_text(window))
 
         self.save_test_person("nm9000001", "1980-03-03")
         self.assertEqual(history.currentRow(), 0)
         self.assertEqual(history.currentItem().data(Qt.UserRole), first)
-        self.assertIn("1980-03-03", window.details.toPlainText())
+        self.assertIn("1980-03-03", profile_text(window))
         history.clearSelection()
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
         self.assertFalse(window.add_to_graph.isEnabled())
 
         window.addDockWidget(Qt.LeftDockWidgetArea, window.people_dock)
@@ -169,7 +225,7 @@ class FamousGopherTests(unittest.TestCase):
             self.assertIs(window.workspace.currentWidget(), window.graph)
             self.assertEqual(graph.anchor, ("person", first))
             self.assertEqual(window.shown_person, first)
-            self.assertIn("1980-01-01", window.details.toPlainText())
+            self.assertIn("1980-01-01", profile_text(window))
         self.assertEqual(selected_at_menu, [(second, "Add to Graph"), (second, "Add to Graph")])
 
     def save_test_person(self, source_id, birth_date):
@@ -210,7 +266,7 @@ class FamousGopherTests(unittest.TestCase):
         QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(1).center())
         self.assertEqual(window.workspace.currentIndex(), 1)
         self.assertTrue(window.person_dock.isVisible())
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
 
         finished = QSignalSpy(window.process.finished)
         window.process.closeWriteChannel()
@@ -222,19 +278,19 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(window.library.person(saved_id), person)
         self.assertIn(("person", saved_id), window.graph.view.nodes)
         self.assertEqual(window.history.currentRow(), 0)
-        details = window.details.toPlainText()
+        details = profile_text(window)
         for value in ("Renée Example", "1.75 m", "Actor", "https://example.org/"):
             self.assertIn(value, details)
         self.assertEqual(window.history.currentItem().text(), "Renée Example")
-        self.assertNotIn("imdb.com", window.details.toHtml())
-        self.assertIn('href="https://example.org/"', window.details.toHtml())
+        self.assertNotIn("imdb.com", profile_text(window))
+        self.assertEqual(window.details.item(window.details.rowCount() - 1, 1).data(Qt.UserRole), ["https://example.org/"])
 
         QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(0).center())
         self.assertEqual(window.query.text(), query)
-        self.assertEqual(window.details.toPlainText(), details)
+        self.assertEqual(profile_text(window), details)
         window.clear()
         self.assertEqual(window.query.text(), "")
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
         self.assertEqual(window.history.selectedItems(), [])
 
     def test_graph_import_focus_and_layout_survive_search_saves(self):
@@ -363,14 +419,14 @@ class FamousGopherTests(unittest.TestCase):
         window.workspace.setCurrentWidget(window.graph)
         graph = window.graph.view
         graph.focus_node(("title", peaky))
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
         self.assertEqual(window.history.selectedItems(), [])
         self.assertEqual(window.graph.connections.text(), "Main cast")
 
         actor_position = graph.mapFromScene(graph.nodes[("person", keep_id)].pos())
         QTest.mouseClick(graph.viewport(), Qt.LeftButton, pos=actor_position)
         self.assertEqual(graph.anchor, ("person", keep_id))
-        self.assertIn("Cillian Murphy", window.details.toPlainText())
+        self.assertIn("Cillian Murphy", profile_text(window))
         self.assertEqual(window.history.currentItem().data(Qt.UserRole), keep_id)
         self.assertEqual(window.graph.connections.text(), "Credits")
         window.graph.populate_connections()
@@ -378,7 +434,7 @@ class FamousGopherTests(unittest.TestCase):
                                 if action.text().startswith("Inception"))
         inception_action.trigger()
         self.assertEqual(graph.anchor, ("title", inception))
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
         window.graph.populate_connections()
         self.assertTrue(any(action.text().startswith("Tom Hardy")
                             for action in window.graph.connection_menu.actions()))
@@ -404,8 +460,8 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual({title["source_id"] for title in library.credits_for_person(keep_id)},
                          {peaky, inception, oppenheimer})
         self.assertEqual([row["id"] for row in library.main_cast(inception)].count(keep_id), 1)
-        self.assertIn("1976-05-25", window.details.toPlainText())
-        self.assertIn("https://example.org/actor", window.details.toPlainText())
+        self.assertIn("1976-05-25", profile_text(window))
+        self.assertIn("https://example.org/actor", profile_text(window))
         with closing(library.connect()) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM scans").fetchone()[0], 2)
             conflict, = db.execute("SELECT * FROM merge_conflicts")
@@ -423,7 +479,7 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(graph.anchor, ("title", inception))
         window.graph.populate_connections()
         self.assertEqual(len(window.graph.connection_menu.actions()), 2)
-        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(profile_text(window), "")
 
     def test_scan_link_choice_keeps_same_name_people_separate(self):
         window = self.window
@@ -492,9 +548,9 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(reopened.history.count(), 1)
         reopened.load_person(reopened.history.item(0))
         self.assertEqual(reopened.query.text(), name)
-        self.assertIn("A <script> & B", reopened.details.toPlainText())
-        self.assertIn("Actor, Writer", reopened.details.toPlainText())
-        self.assertIn("https://example.org/", reopened.details.toPlainText())
+        self.assertIn("A <script> & B", profile_text(reopened))
+        self.assertIn("Actor\nWriter", profile_text(reopened))
+        self.assertIn("https://example.org/", profile_text(reopened))
         self.assertNotIn("·", reopened.history.item(0).text())
         self.assertEqual(reopened.output.toPlainText(), "")
         self.assertTrue(reopened.visit.isEnabled())

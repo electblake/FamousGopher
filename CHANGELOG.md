@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed the Person dock to Profile and preserved its saved position and visibility.
+- Replaced rich-text details with a native property list with copyable values and actionable links.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added
