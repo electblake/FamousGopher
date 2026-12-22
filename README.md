@@ -12,7 +12,7 @@ Select a browser profile to activate it. Double-click to rename. Close the profi
 
 ## Screen credits
 
-Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Choose it with **IMDb datasets…**, then use **Find in IMDb** to search for people or titles to add. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
+Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Open **Find more…**, choose the **Dataset folder…**, and search. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
 
 Select nodes in Graph or choose a connected record from **Main cast** or **Credits**. Person selections update the Person panel.
 

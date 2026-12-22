@@ -60,16 +60,26 @@ class FamousGopherTests(unittest.TestCase):
         window = self.window
         self.assertTrue(window.providers_dock.isVisible())
         self.assertEqual(window.dockWidgetArea(window.providers_dock), Qt.LeftDockWidgetArea)
+        window.workspace.setCurrentWidget(window.graph)
+        self.assertTrue(all(dock.isHidden() for dock in window.extraction_docks))
+        self.assertFalse(window.providers_dock.toggleViewAction().isVisible())
+        window.workspace.setCurrentIndex(0)
+        self.assertTrue(window.providers_dock.isVisible())
         self.assertEqual(window.centralWidget().findChildren(QComboBox), [])
         window.query.setText("Example")
+        self.assertFalse(window.visit.isEnabled())
+        window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         self.assertTrue(window.visit.isEnabled())
         window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)
         self.assertFalse(window.visit.isEnabled())
+        window.workspace.setCurrentWidget(window.graph)
         window.close()
         reopened = Window(self.root, self.settings)
         self.addCleanup(reopened.close)
+        reopened.show()
         reopened.query.setText("Example")
         self.assertFalse(reopened.visit.isEnabled())
+        self.assertTrue(reopened.providers_dock.isVisible())
         reopened.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         self.assertTrue(reopened.visit.isEnabled())
 
@@ -90,6 +100,7 @@ class FamousGopherTests(unittest.TestCase):
         self.assertFalse(window.workspace.isAncestorOf(window.details))
 
         window.query.setText(query)
+        window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         worker = "import sys; sys.stdin.readline(); sys.stdout.write(sys.argv[1])"
         start = window.process.start
         with patch.object(window.process, "start", side_effect=lambda *_: start(
@@ -116,9 +127,11 @@ class FamousGopherTests(unittest.TestCase):
         self.assertIn(("person", saved_id), window.graph.view.nodes)
         self.assertEqual(window.history.currentRow(), 0)
         details = window.details.toPlainText()
-        for value in ("Renée Example", "imdb.com", "1.75 m", "Actor", "https://example.org/", "2026-12-22"):
+        for value in ("Renée Example", "1.75 m", "Actor", "https://example.org/"):
             self.assertIn(value, details)
-        self.assertIn(f'href="{PROFILE.replace("&", "&amp;")}"', window.details.toHtml())
+        self.assertEqual(window.history.currentItem().text(), "Renée Example")
+        self.assertNotIn("imdb.com", window.details.toHtml())
+        self.assertIn('href="https://example.org/"', window.details.toHtml())
 
         QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(0).center())
         self.assertEqual(window.query.text(), query)
@@ -146,8 +159,12 @@ class FamousGopherTests(unittest.TestCase):
                 file.write("\n".join(lines) + "\n")
         self.settings.setValue("graph/imdb_datasets", str(self.root))
         window.workspace.setCurrentWidget(window.graph)
-        picker = window.graph.picker
-        picker.open()
+        local = window.graph.picker
+        local.open()
+        local.query.setText("Peaky Blinders")
+        QTest.mouseClick(local.more, Qt.LeftButton)
+        picker = window.graph.extraction
+        self.assertTrue(picker.isVisible())
         self.addCleanup(picker.process.waitForFinished)
         self.addCleanup(picker.process.kill)
         picker.query.setText("Peaky Blinders")
@@ -200,11 +217,11 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(set(graph.edges), {link})
         self.assertTrue(graph.nodes[title].isSelected())
 
-        picker.open()
-        picker.query.setText(title_id)
-        self.assertEqual(picker.results.count(), 1)
-        picker.results.setCurrentRow(0)
-        QTest.mouseClick(picker.add, Qt.LeftButton)
+        local.open()
+        local.query.setText(title_id)
+        self.assertEqual(local.results.count(), 1)
+        local.results.setCurrentRow(0)
+        QTest.mouseClick(local.add, Qt.LeftButton)
         self.assertEqual(len(graph.nodes), 3)
         self.assertTrue(graph.nodes[title].isSelected())
         viewport = graph.viewport()
@@ -251,12 +268,14 @@ class FamousGopherTests(unittest.TestCase):
         graph = window.graph.view
         graph.focus_node(("title", peaky))
         self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(window.history.selectedItems(), [])
         self.assertEqual(window.graph.connections.text(), "Main cast")
 
         actor_position = graph.mapFromScene(graph.nodes[("person", keep_id)].pos())
         QTest.mouseClick(graph.viewport(), Qt.LeftButton, pos=actor_position)
         self.assertEqual(graph.anchor, ("person", keep_id))
         self.assertIn("Cillian Murphy", window.details.toPlainText())
+        self.assertEqual(window.history.currentItem().data(Qt.UserRole), keep_id)
         self.assertEqual(window.graph.connections.text(), "Credits")
         window.graph.populate_connections()
         inception_action = next(action for action in window.graph.connection_menu.actions()
@@ -269,14 +288,19 @@ class FamousGopherTests(unittest.TestCase):
                             for action in window.graph.connection_menu.actions()))
 
         graph.focus_node(("person", keep_id))
+        labels = []
+
         def confirm_merge():
             dialog = QApplication.activeModalWidget()
-            dialog.query.setText(duplicate_source)
+            labels.extend(dialog.results.item(index).text() for index in range(dialog.results.count()))
+            dialog.query.setText("1976-05-26")
             dialog.results.setCurrentRow(0)
             dialog.choose.click()
 
         QTimer.singleShot(0, confirm_merge)
         window.merge_button.click()
+        self.assertTrue(any("1976-05-26" in label for label in labels))
+        self.assertTrue(all("imdb" not in label and duplicate_source not in label for label in labels))
         self.assertEqual(graph.anchor, ("person", keep_id))
         self.assertNotIn(("person", duplicate), graph.nodes)
         self.assertIn(("person", other), graph.nodes)
@@ -350,6 +374,7 @@ class FamousGopherTests(unittest.TestCase):
 
     def test_scan_and_reopen(self):
         name = "Renée Example"
+        self.window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         self.assertEqual(search_url(name), "https://www.imdb.com/find/?q=Ren%C3%A9e+Example&s=nm")
         with browser_context(self.window.profiles.profile, headless=True) as context:
             page = context.pages[0]

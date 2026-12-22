@@ -2,12 +2,11 @@ import json
 import sys
 from datetime import date
 from html import escape
-from urllib.parse import urlsplit
 
 import qt_themes
 from platformdirs import user_config_path, user_data_path
-from PySide6.QtCore import QProcess, QSettings, Qt, QUrl
-from PySide6.QtGui import QActionGroup, QDesktopServices
+from PySide6.QtCore import QProcess, QSettings, Qt
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
@@ -17,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from .graph import GraphPanel
 from .library import Library
-from .person_choice import PersonChoice
+from .person_choice import PersonChoice, person_labels
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
 
@@ -27,17 +26,8 @@ FIELDS = {
 }
 
 
-def person_html(person, sources):
-    source = urlsplit(person["url"]).hostname.removeprefix("www.")
-    parts = [
-        f'<h2>{escape(person["name"])}</h2>',
-        f'<p><a href="{escape(person["url"])}">{escape(source)}</a></p>',
-    ]
-    if len(sources) > 1:
-        parts[1] = "<p>" + "<br>".join(
-            f'<a href="{escape(row["url"])}">{escape(row["provider"])} ({escape(row["source_id"])})</a>'
-            for row in sources
-        ) + "</p>"
+def person_html(person):
+    parts = [f'<h2>{escape(person["name"])}</h2>']
     for label, value in person["personal_details"].items():
         text = field_text(value)
         parts.append(f"<p><b>{escape(label)}</b><br>{text}</p>")
@@ -54,8 +44,6 @@ def person_html(person, sources):
         if label and label != url:
             parts.append(f"<b>{label}</b><br>")
         parts.append(f'<a href="{url}">{url}</a><br>')
-    if person["scanned"] is not None:
-        parts.append(f"<p>Scanned {escape(person['scanned'])}</p>")
     return "".join(parts)
 
 
@@ -100,8 +88,6 @@ class Window(QMainWindow):
         library = QWidget()
         layout = QVBoxLayout(library)
         layout.addWidget(self.history)
-        layout.addWidget(button("Open folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(self.library.path.parent)))))
         left = self.dock("Saved people", "people", library, Qt.LeftDockWidgetArea)
         self.profiles = BrowserProfiles(self)
         self.profiles.setObjectName("browserProfiles")
@@ -122,10 +108,14 @@ class Window(QMainWindow):
         self.splitDockWidget(self.profiles, self.person_dock, Qt.Vertical)
         self.output = QPlainTextEdit(readOnly=True)
         self.activity = self.dock("Activity", "activity", self.output, Qt.BottomDockWidgetArea)
+        self.extraction_docks = (self.providers_dock, self.profiles, self.activity)
+        self.extraction_visibility = {
+            dock: settings.value(f"view/{dock.objectName()}", dock is not self.activity, type=bool)
+            for dock in self.extraction_docks
+        }
         self.resizeDocks([self.providers_dock, self.profiles], [380, 320], Qt.Horizontal)
         self.resizeDocks([self.providers_dock, left], [220, 390], Qt.Vertical)
         self.resizeDocks([self.profiles, self.person_dock], [220, 390], Qt.Vertical)
-        self.activity.hide()
         self.process = QProcess(self)
         self.process.readyReadStandardError.connect(self.show_stderr)
         self.process.finished.connect(self.finished)
@@ -136,16 +126,17 @@ class Window(QMainWindow):
         if settings.contains("geometry"):
             self.restoreGeometry(settings.value("geometry"))
             self.restoreState(settings.value("dockState"), 2)
+        for dock, visible in self.extraction_visibility.items():
+            dock.setVisible(visible)
 
     def providers_panel(self):
-        self.sites = QTableWidget(len(PROVIDERS), 3)
-        self.sites.setHorizontalHeaderLabels(["Site", "Last", "Supports"])
+        self.sites = QTableWidget(len(PROVIDERS), 2)
+        self.sites.setHorizontalHeaderLabels(["Site", "Last"])
         self.sites.verticalHeader().hide()
         self.sites.horizontalHeader().setStretchLastSection(True)
         self.sites.setMinimumWidth(380)
         self.sites.setColumnWidth(0, 175)
         self.sites.setColumnWidth(1, 95)
-        self.sites.setColumnWidth(2, 90)
         self.sites.setFixedHeight(self.sites.horizontalHeader().sizeHint().height()
                                     + self.sites.rowHeight(0) * len(PROVIDERS) + 2 * self.sites.frameWidth())
         self.sites.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -154,13 +145,12 @@ class Window(QMainWindow):
         self.hosts = {}
         for index, site in enumerate(PROVIDERS):
             host = QTableWidgetItem(site.removeprefix("www."))
-            enabled = self.settings.value(f"enabled/{site}", site == "www.imdb.com", type=bool)
+            enabled = self.settings.value(f"enabled/{site}", False, type=bool)
             host.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
             host.setData(Qt.UserRole, site)
             self.hosts[site] = host
             self.sites.setItem(index, 0, host)
             self.sites.setItem(index, 1, QTableWidgetItem())
-            self.sites.setItem(index, 2, QTableWidgetItem("Search"))
             self.refresh_last_used(site)
         self.sites.itemChanged.connect(self.toggle_site)
         self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -237,10 +227,12 @@ class Window(QMainWindow):
 
     def populate_history(self, selected_id=None):
         self.history.clear()
-        for person in self.library.saved_people():
-            item = QListWidgetItem(f"{person['name']} ({person['provider']})", self.history)
-            item.setData(Qt.UserRole, person["person_id"])
-            if person["person_id"] == selected_id:
+        people = self.library.saved_people()
+        names = person_labels(people)
+        for person in people:
+            item = QListWidgetItem(names[person["id"]], self.history)
+            item.setData(Qt.UserRole, person["id"])
+            if person["id"] == selected_id:
                 self.history.setCurrentItem(item)
 
     def load_person(self, item):
@@ -254,12 +246,15 @@ class Window(QMainWindow):
 
     def show_person(self, person_id):
         self.shown_person = person_id
+        self.history.setCurrentItem(next(
+            (self.history.item(index) for index in range(self.history.count())
+             if self.history.item(index).data(Qt.UserRole) == person_id), None))
         if person_id is None:
             self.details.clear()
             self.merge_button.hide()
             return
         person = self.library.person(person_id)
-        self.details.setHtml(person_html(person, self.library.profile_sources(person_id)))
+        self.details.setHtml(person_html(person))
         self.merge_button.setVisible(self.library.has_other_person(person_id))
 
     def save_person(self, person, target_id=None):
@@ -283,7 +278,15 @@ class Window(QMainWindow):
             self.show_person(key if kind == "person" else None)
 
     def workspace_changed(self, index):
-        if self.workspace.widget(index) is self.graph:
+        in_graph = self.workspace.widget(index) is self.graph
+        for dock in self.extraction_docks:
+            if in_graph:
+                self.extraction_visibility[dock] = not dock.isHidden()
+                dock.hide()
+            else:
+                dock.setVisible(self.extraction_visibility[dock])
+            dock.toggleViewAction().setVisible(not in_graph)
+        if in_graph:
             self.graph.refresh()
             self.graph_focused(self.graph.view.anchor)
         else:
@@ -292,12 +295,11 @@ class Window(QMainWindow):
     def merge_selected(self):
         keep = self.shown_person
         saved = self.library.person(keep)
-        sources = ", ".join(f"{row['provider']}/{row['source_id']}"
-                            for row in self.library.profile_sources(keep))
-        choices = [row for row in self.library.people_choices() if row["id"] != keep]
+        people = self.library.people_choices()
+        names = person_labels(people)
+        choices = [row for row in people if row["id"] != keep]
         choices.sort(key=lambda row: row["name"].casefold() != saved["name"].casefold())
-        dialog = PersonChoice(self, "Merge duplicate", f"Keep {saved['name']}\n{sources}", choices,
-                              "Merge records")
+        dialog = PersonChoice(self, "Merge duplicate", f"Keep {names[keep]}", choices, names, "Merge records")
         if dialog.exec() == QDialog.Accepted:
             duplicate = dialog.selected_id()
             self.library.merge_people(keep, duplicate)
@@ -321,8 +323,8 @@ class Window(QMainWindow):
         matches = self.library.source_matches(person)
         choices.sort(key=lambda row: (row["id"] != self.scan_target, row["id"] not in matches,
                                       row["name"].casefold() != person["name"].casefold()))
-        dialog = PersonChoice(self, "Link source profile", f"{person['name']}\n{person['url']}", choices,
-                              "Link profile", new_person=True, matches=matches)
+        dialog = PersonChoice(self, "Link scanned profile", person["name"], choices, person_labels(choices),
+                              "Link profile", new_person=True)
         result = dialog.exec()
         selected_id = dialog.selected_id() if result == QDialog.Accepted else None
         dialog.deleteLater()
@@ -352,13 +354,15 @@ class Window(QMainWindow):
     def run_worker(self, action, profile, value, *sites):
         self.action = action
         self.statusBar().show()
-        self.statusBar().showMessage(f"Searching {sites[0].removeprefix('www.')}" if action == "scan"
-                                     else "Chrome session open")
+        self.statusBar().showMessage("Searching profiles…" if action == "scan" else "Chrome session open")
         self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker",
                                             action, profile, value, *sites])
 
     def show_stderr(self):
-        self.activity.show()
+        if self.workspace.currentWidget() is self.graph:
+            self.extraction_visibility[self.activity] = True
+        else:
+            self.activity.show()
         self.output.appendPlainText(bytes(self.process.readAllStandardError()).decode("utf-8"))
 
     def finished(self, code, status):
@@ -370,13 +374,17 @@ class Window(QMainWindow):
                 self.scan_next()
 
     def closeEvent(self, event):
-        if self.graph.picker.is_busy():
+        if self.graph.extraction.is_busy():
             event.ignore()
             return
         if self.process.state() != QProcess.NotRunning:
             event.ignore()
             self.statusBar().showMessage("Close the Chrome session before exiting.")
             return
+        in_graph = self.workspace.currentWidget() is self.graph
+        for dock in self.extraction_docks:
+            visible = self.extraction_visibility[dock] if in_graph else not dock.isHidden()
+            self.settings.setValue(f"view/{dock.objectName()}", visible)
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState(2))
         super().closeEvent(event)

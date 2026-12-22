@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS cast_credits (
     PRIMARY KEY (title_id, person_id)
 );
 CREATE INDEX IF NOT EXISTS credits_by_person ON cast_credits(person_id, title_id);
+CREATE VIEW IF NOT EXISTS people_summary AS
+    SELECT n.id, n.name,
+           COALESCE(json_extract(v.value, '$'), json_extract(o.value, '$')) AS birth_date,
+           (SELECT t.name FROM cast_credits AS c JOIN titles AS t ON t.source_id = c.title_id
+            WHERE c.person_id = n.id ORDER BY c.billing, t.name, t.source_id LIMIT 1) AS credit
+    FROM display_names AS n
+    LEFT JOIN latest_scans AS s ON s.person_id = n.id
+    LEFT JOIN observations AS o ON o.scan_id = s.scan_id AND o.section = 'facts' AND o.field = 'birthDate'
+    LEFT JOIN selected_values AS v ON v.person_id = n.id AND v.section = 'facts' AND v.field = 'birthDate';
 """
 
 
@@ -174,11 +183,7 @@ class Library:
 
     @staticmethod
     def _people_choices(db):
-        return db.execute("""
-            SELECT n.id, n.name, GROUP_CONCAT(p.provider || '/' || p.source_id, ', ') AS sources
-            FROM display_names AS n JOIN profiles AS p ON p.person_id = n.id
-            GROUP BY n.id, n.name ORDER BY n.name COLLATE NOCASE, n.id
-        """).fetchall()
+        return db.execute("SELECT * FROM people_summary ORDER BY name COLLATE NOCASE, id").fetchall()
 
     def source_matches(self, person):
         links = [person["url"], *(site["url"] for site in person["official_sites"])]
@@ -238,10 +243,8 @@ class Library:
     def saved_people(self):
         with closing(self.connect()) as db:
             return db.execute("""
-                SELECT p.person_id, s.provider, n.name
-                FROM latest_scans AS p JOIN scans AS s ON s.id = p.scan_id
-                JOIN display_names AS n ON n.id = p.person_id
-                ORDER BY s.id DESC
+                SELECT n.* FROM latest_scans AS p JOIN people_summary AS n ON n.id = p.person_id
+                ORDER BY p.scan_id DESC
             """).fetchall()
 
     def person(self, person_id):

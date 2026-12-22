@@ -1,7 +1,7 @@
 """Graph workspace, local record picker and IMDb dataset actions."""
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtWidgets import (
@@ -11,33 +11,34 @@ from PySide6.QtWidgets import (
 
 from .graph_view import CONTROLS, GraphView
 from .imdb_credits import SCREEN_TYPES
+from .person_choice import person_labels
 from .profiles import button, row
 
 
 KINDS = {"person": "Person", **SCREEN_TYPES}
 
 
-def describe(name, kind, year, source):
+def describe(name, kind, year):
     label = f"{KINDS[kind]}, {year}" if year is not None else KINDS[kind]
-    return f"{name} ({label})\n{source}"
+    return f"{name} ({label})"
 
 
-class RecordPicker(QDialog):
+class DatasetPicker(QDialog):
     focused = Signal(tuple)
 
     def __init__(self, graph, settings):
         super().__init__(graph)
         self.graph = graph
         self.settings = settings
-        self.setWindowTitle("Add to Graph")
+        self.setWindowTitle("Find records")
         self.setWindowModality(Qt.WindowModal)
         self.resize(510, 400)
 
         self.query = QLineEdit()
-        self.query.setPlaceholderText("Name, title, or IMDb ID")
-        self.query.textChanged.connect(self.local_matches)
-        self.lookup = button("Find in IMDb", self.find_imdb)
-        self.folder = button("IMDb datasets…", self.choose_folder)
+        self.query.setPlaceholderText("Name, title, or ID")
+        self.query.textChanged.connect(self.refresh_controls)
+        self.lookup = button("Find", self.find_records)
+        self.folder = button("Dataset folder…", self.choose_folder)
         self.results = QListWidget()
         self.results.setAccessibleName("Matches")
         self.results.currentItemChanged.connect(self.refresh_controls)
@@ -56,33 +57,28 @@ class RecordPicker(QDialog):
         body.addWidget(self.status)
         body.addWidget(self.stderr)
         body.addWidget(actions)
-        self.query.returnPressed.connect(self.find_imdb)
+        self.query.returnPressed.connect(self.find_records)
 
         self.process = QProcess(self)
         self.process.finished.connect(self.worker_finished)
         self.process.stateChanged.connect(self.refresh_controls)
-        self.local_matches()
+        self.refresh_controls()
 
     def open(self):
         self.stderr.hide()
-        self.local_matches()
+        self.results.clear()
+        self.status.hide()
         super().open()
         self.query.setFocus()
 
     def choose_folder(self):
         directory = QFileDialog.getExistingDirectory(
-            self, "IMDb datasets folder", self.settings.value("graph/imdb_datasets", ""))
+            self, "Dataset folder", self.settings.value("graph/imdb_datasets", ""))
         if directory:
             self.settings.setValue("graph/imdb_datasets", directory)
-            self.local_matches()
+            self.results.clear()
+            self.status.hide()
         return directory
-
-    def local_matches(self):
-        query = self.query.text().strip().casefold()
-        records = [(description, ("local", *key))
-                   for key, (_, description) in self.graph.descriptions.items()
-                   if query in description.casefold()]
-        self.show_matches(records[:80], "No local matches")
 
     def show_matches(self, records, empty_message):
         self.results.clear()
@@ -93,7 +89,7 @@ class RecordPicker(QDialog):
         self.status.setVisible(not records)
         self.refresh_controls()
 
-    def find_imdb(self):
+    def find_records(self):
         if not self.lookup.isEnabled():
             return
         directory = self.settings.value("graph/imdb_datasets", "")
@@ -105,20 +101,15 @@ class RecordPicker(QDialog):
     def add_selected(self):
         if not self.add.isEnabled():
             return
-        origin, *key = self.results.currentItem().data(Qt.UserRole)
-        if origin == "local":
-            self.focused.emit(tuple(key))
-            self.accept()
-        else:
-            source_id, = key
-            self.start("add-credits", self.settings.value("graph/imdb_datasets"), source_id,
-                       str(self.graph.library.path.parent))
+        source_id = self.results.currentItem().data(Qt.UserRole)
+        self.start("add-credits", self.settings.value("graph/imdb_datasets"), source_id,
+                   str(self.graph.library.path.parent))
 
     def start(self, action, *arguments):
         self.action = action
         self.stderr.clear()
         self.stderr.hide()
-        self.status.setText("Searching IMDb datasets…" if action == "find-credits" else "Adding to Graph…")
+        self.status.setText("Searching dataset…" if action == "find-credits" else "Adding to Graph…")
         self.status.show()
         self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker", action, *arguments])
 
@@ -147,12 +138,63 @@ class RecordPicker(QDialog):
             result = json.loads(bytes(self.process.readAllStandardOutput()))
             if self.action == "find-credits":
                 self.show_matches([
-                    (describe(name, kind, year, source_id), ("imdb", source_id))
+                    (f"{describe(name, kind, year)}\n{source_id}", source_id)
                     for source_id, name, kind, year in result
-                ], "No IMDb matches")
+                ], "No matches")
             else:
                 self.focused.emit(tuple(result))
                 self.accept()
+
+
+class RecordPicker(QDialog):
+    focused = Signal(tuple)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.graph = graph
+        self.setWindowTitle("Add to Graph")
+        self.setWindowModality(Qt.WindowModal)
+        self.resize(440, 300)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Name or title")
+        self.query.textChanged.connect(self.populate)
+        self.results = QListWidget()
+        self.results.setAccessibleName("People and titles")
+        self.results.currentItemChanged.connect(lambda item, previous: self.add.setEnabled(item is not None))
+        self.results.itemActivated.connect(self.add_selected)
+        actions = QDialogButtonBox(QDialogButtonBox.Close)
+        actions.rejected.connect(self.reject)
+        self.more = actions.addButton("Find more…", QDialogButtonBox.ActionRole)
+        self.more.clicked.connect(self.find_more)
+        self.add = actions.addButton("Add", QDialogButtonBox.ActionRole)
+        self.add.setEnabled(False)
+        self.add.clicked.connect(self.add_selected)
+        body = QVBoxLayout(self)
+        body.addWidget(self.query)
+        body.addWidget(self.results)
+        body.addWidget(actions)
+
+    def open(self):
+        self.populate()
+        super().open()
+        self.query.setFocus()
+
+    def populate(self):
+        query = self.query.text().strip().casefold()
+        self.results.clear()
+        for key, (_, description) in self.graph.descriptions.items():
+            if query in description.casefold() or query == str(key[1]).casefold():
+                item = QListWidgetItem(description, self.results)
+                item.setData(Qt.UserRole, key)
+
+    def add_selected(self):
+        self.focused.emit(tuple(self.results.currentItem().data(Qt.UserRole)))
+        self.accept()
+
+    def find_more(self):
+        self.reject()
+        self.graph.extraction.query.setText(self.query.text())
+        self.graph.extraction.open()
 
 
 class GraphPanel(QWidget):
@@ -163,7 +205,9 @@ class GraphPanel(QWidget):
         self.neighbors = defaultdict(list)
         self.view = GraphView()
         self.view.focused.connect(self.update_connections)
-        self.picker = RecordPicker(self, settings)
+        self.extraction = DatasetPicker(self, settings)
+        self.extraction.focused.connect(self.refresh)
+        self.picker = RecordPicker(self)
         self.picker.focused.connect(self.refresh)
 
         controls = QWidget()
@@ -213,27 +257,21 @@ class GraphPanel(QWidget):
         keys = self.neighbors[self.view.anchor]
         if self.view.anchor[0] == "person":
             keys = sorted(keys, key=lambda key: self.descriptions[key][0].casefold())
-        counts = Counter(self.descriptions[key][0] for key in keys)
         for key in keys:
-            name, description = self.descriptions[key]
-            label, sources = description.rsplit("\n", 1)
-            if key[0] == "person":
-                label = name
-            if counts[name] > 1:
-                label = f"{label} ({sources})"
+            _, label = self.descriptions[key]
             action = self.connection_menu.addAction(label)
             action.triggered.connect(lambda checked=False, target=key: self.view.focus_node(target))
 
     def refresh(self, focus=None):
         people, titles, credits = self.library.graph_snapshot()
+        labels = person_labels(people)
         self.descriptions = {
-            ("person", person["id"]): (person["name"],
-                                       describe(person["name"], "person", None, person["sources"]))
+            ("person", person["id"]): (labels[person["id"]], labels[person["id"]])
             for person in people
         }
         self.descriptions.update({
             ("title", title["source_id"]): (
-                title["name"], describe(title["name"], title["kind"], title["year"], title["source_id"]))
+                title["name"], describe(title["name"], title["kind"], title["year"]))
             for title in titles
         })
         self.neighbors.clear()

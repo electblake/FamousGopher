@@ -1,17 +1,38 @@
 """Explicit choices for attaching source profiles and merging canonical people."""
+from collections import Counter
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout,
 )
 
 
+def person_labels(people):
+    counts = Counter(person["name"].casefold() for person in people)
+    labels = {}
+    for person in people:
+        label = person["name"]
+        if counts[label.casefold()] > 1:
+            details = []
+            if person["birth_date"]:
+                details.append(f"Born {person['birth_date']}")
+            if person["credit"]:
+                details.append(person["credit"])
+            if details:
+                label = f"{label} ({', '.join(details)})"
+        labels[person["id"]] = label
+    repeated = Counter(label.casefold() for label in labels.values())
+    return {key: f"{label} (Record {key})" if repeated[label.casefold()] > 1 else label
+            for key, label in labels.items()}
+
+
 class PersonChoice(QDialog):
     NEW_PERSON = 2
 
-    def __init__(self, parent, title, summary, people, action, *, new_person=False, matches=()):
+    def __init__(self, parent, title, summary, people, labels, action, *, new_person=False):
         super().__init__(parent)
         self.people = people
-        self.matches = matches
+        self.labels = labels
         self.setWindowTitle(title)
         self.resize(440, 270)
 
@@ -44,10 +65,8 @@ class PersonChoice(QDialog):
         query = self.query.text().strip().casefold()
         self.results.clear()
         for person in self.people:
-            description = f"{person['name']}\n{person['sources']}"
+            description = self.labels[person["id"]]
             if query in description.casefold():
-                if person["id"] in self.matches:
-                    description += "\nMatching source link"
                 item = QListWidgetItem(description, self.results)
                 item.setData(Qt.UserRole, person["id"])
         self.refresh_controls()
