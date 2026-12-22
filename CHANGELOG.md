@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added an Add to Graph button and row action for saved people.
+
+### Changed
+
+- Moved the People dock alongside Person and linked mouse and keyboard selection to the profile display.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

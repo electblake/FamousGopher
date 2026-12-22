@@ -5,7 +5,7 @@ from html import escape
 
 import qt_themes
 from platformdirs import user_config_path, user_data_path
-from PySide6.QtCore import QProcess, QSettings, Qt
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
@@ -84,14 +84,23 @@ class Window(QMainWindow):
         body.addStretch()
         self.providers_panel()
         self.history = QListWidget()
-        self.history.itemClicked.connect(self.load_person)
+        self.history.setAccessibleName("People")
+        self.history.setStyleSheet("selection-color: palette(highlighted-text);"
+                                   "selection-background-color: palette(highlight);")
+        self.history.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self.people_menu)
+        self.history.itemSelectionChanged.connect(self.people_selected)
+        self.history.itemClicked.connect(self.people_clicked)
         library = QWidget()
         layout = QVBoxLayout(library)
         layout.addWidget(self.history)
-        left = self.dock("Saved people", "people", library, Qt.LeftDockWidgetArea)
+        self.add_to_graph = button("Add to Graph", self.add_selected_person)
+        layout.addWidget(self.add_to_graph)
+        self.people_dock = self.dock("People", "peopleDock", library, Qt.RightDockWidgetArea)
         self.profiles = BrowserProfiles(self)
         self.profiles.setObjectName("browserProfiles")
-        self.addDockWidget(Qt.RightDockWidgetArea, self.profiles)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.profiles)
+        self.splitDockWidget(self.providers_dock, self.profiles, Qt.Vertical)
         self.view_menu.addAction(self.profiles.toggleViewAction())
         self.profiles.open_requested.connect(
             lambda path: self.run_worker("open", path, "about:blank"))
@@ -105,7 +114,7 @@ class Window(QMainWindow):
         person_layout.addWidget(self.merge_button)
         self.person_dock = self.dock("Person", "person", person_panel, Qt.RightDockWidgetArea)
         self.graph.view.focused.connect(self.graph_focused)
-        self.splitDockWidget(self.profiles, self.person_dock, Qt.Vertical)
+        self.splitDockWidget(self.people_dock, self.person_dock, Qt.Vertical)
         self.output = QPlainTextEdit(readOnly=True)
         self.activity = self.dock("Activity", "activity", self.output, Qt.BottomDockWidgetArea)
         self.extraction_docks = (self.providers_dock, self.profiles, self.activity)
@@ -113,9 +122,8 @@ class Window(QMainWindow):
             dock: settings.value(f"view/{dock.objectName()}", dock is not self.activity, type=bool)
             for dock in self.extraction_docks
         }
-        self.resizeDocks([self.providers_dock, self.profiles], [380, 320], Qt.Horizontal)
-        self.resizeDocks([self.providers_dock, left], [220, 390], Qt.Vertical)
-        self.resizeDocks([self.profiles, self.person_dock], [220, 390], Qt.Vertical)
+        self.resizeDocks([self.providers_dock, self.people_dock], [380, 320], Qt.Horizontal)
+        self.resizeDocks([self.people_dock, self.person_dock], [220, 390], Qt.Vertical)
         self.process = QProcess(self)
         self.process.readyReadStandardError.connect(self.show_stderr)
         self.process.finished.connect(self.finished)
@@ -221,34 +229,66 @@ class Window(QMainWindow):
         self.clear_result()
 
     def clear_result(self):
-        self.history.clearSelection()
         self.search_person = None
         self.show_person(None)
 
-    def populate_history(self, selected_id=None):
-        self.history.clear()
+    def populate_history(self):
         people = self.library.saved_people()
         names = person_labels(people)
-        for person in people:
-            item = QListWidgetItem(names[person["id"]], self.history)
-            item.setData(Qt.UserRole, person["id"])
-            if person["id"] == selected_id:
-                self.history.setCurrentItem(item)
+        with QSignalBlocker(self.history):
+            self.history.clear()
+            for person in people:
+                item = QListWidgetItem(names[person["id"]], self.history)
+                item.setData(Qt.UserRole, person["id"])
+        self.select_history(self.shown_person)
+
+    def select_history(self, person_id):
+        item = next((self.history.item(index) for index in range(self.history.count())
+                     if self.history.item(index).data(Qt.UserRole) == person_id), None)
+        with QSignalBlocker(self.history):
+            self.history.setCurrentItem(item)
+        self.add_to_graph.setEnabled(item is not None)
+
+    def people_selected(self):
+        selected = self.history.selectedItems()
+        if selected:
+            self.load_person(selected[0])
+        else:
+            if self.workspace.currentWidget() is not self.graph:
+                self.search_person = None
+            self.show_person(None)
 
     def load_person(self, item):
-        self.search_person = item.data(Qt.UserRole)
-        person = self.library.person(self.search_person)
-        self.query.setText(person["name"])
-        if self.workspace.currentWidget() is self.graph:
-            self.graph.refresh(("person", self.search_person))
-        else:
-            self.show_person(self.search_person)
+        person_id = item.data(Qt.UserRole)
+        person = self.show_person(person_id)
+        if self.workspace.currentWidget() is not self.graph:
+            self.search_person = person_id
+            self.query.setText(person["name"])
+
+    def people_clicked(self, item):
+        if self.workspace.currentWidget() is not self.graph and self.search_person != item.data(Qt.UserRole):
+            self.load_person(item)
+
+    def add_selected_person(self):
+        item, = self.history.selectedItems()
+        self.add_person_to_graph(item.data(Qt.UserRole))
+
+    def people_menu(self, point):
+        item = self.history.itemAt(point)
+        if item is not None:
+            person_id = item.data(Qt.UserRole)
+            menu = QMenu(self.history)
+            action = menu.addAction("Add to Graph")
+            if menu.exec(self.history.viewport().mapToGlobal(point)) == action:
+                self.add_person_to_graph(person_id)
+
+    def add_person_to_graph(self, person_id):
+        self.workspace.setCurrentWidget(self.graph)
+        self.graph.refresh(("person", person_id))
 
     def show_person(self, person_id):
         self.shown_person = person_id
-        self.history.setCurrentItem(next(
-            (self.history.item(index) for index in range(self.history.count())
-             if self.history.item(index).data(Qt.UserRole) == person_id), None))
+        self.select_history(person_id)
         if person_id is None:
             self.details.clear()
             self.merge_button.hide()
@@ -256,26 +296,25 @@ class Window(QMainWindow):
         person = self.library.person(person_id)
         self.details.setHtml(person_html(person))
         self.merge_button.setVisible(self.library.has_other_person(person_id))
+        return person
 
     def save_person(self, person, target_id=None):
         person_id = self.library.save_person(person, target_id)
-        self.search_person = person_id
-        self.populate_history(person_id)
-        if self.workspace.currentWidget() is self.graph:
+        in_graph = self.workspace.currentWidget() is self.graph
+        self.populate_history()
+        if in_graph:
             self.graph.refresh()
-            self.graph_focused(self.graph.view.anchor)
-        else:
+        if self.shown_person is not None:
+            self.show_person(self.shown_person)
+        elif not in_graph or self.graph.view.anchor is None:
+            self.search_person = person_id
             self.show_person(person_id)
         return person_id
 
     def graph_focused(self, focus):
         if self.workspace.currentWidget() is not self.graph:
             return
-        if focus is None:
-            self.show_person(self.search_person)
-        else:
-            kind, key = focus
-            self.show_person(key if kind == "person" else None)
+        self.show_person(focus[1] if focus is not None and focus[0] == "person" else None)
 
     def workspace_changed(self, index):
         in_graph = self.workspace.widget(index) is self.graph
@@ -288,9 +327,6 @@ class Window(QMainWindow):
             dock.toggleViewAction().setVisible(not in_graph)
         if in_graph:
             self.graph.refresh()
-            self.graph_focused(self.graph.view.anchor)
-        else:
-            self.show_person(self.search_person)
 
     def merge_selected(self):
         keep = self.shown_person
@@ -307,9 +343,10 @@ class Window(QMainWindow):
                 self.scan_target = keep
             if self.search_person == duplicate:
                 self.search_person = keep
-            self.populate_history(keep)
+            self.populate_history()
             if self.workspace.currentWidget() is self.graph:
-                self.graph.refresh(("person", keep))
+                focus = ("person", keep) if self.graph.view.anchor == ("person", duplicate) else None
+                self.graph.refresh(focus)
             self.show_person(keep)
         dialog.deleteLater()
 

@@ -160,11 +160,17 @@ class GraphView(QGraphicsView):
         if previous != self.anchor:
             self.focused.emit(self.anchor)
 
-    def focus_node(self, key):
+    def select_node(self, key):
+        previous = self.anchor
         with QSignalBlocker(self.scene()):
             self.scene().clearSelection()
             self.nodes[key].setSelected(True)
         self.selection_changed()
+        if previous == key:
+            self.focused.emit(key)
+
+    def focus_node(self, key):
+        self.select_node(key)
         self.centerOn(self.nodes[key])
 
     def changeEvent(self, event):
@@ -197,8 +203,12 @@ class GraphView(QGraphicsView):
     def mousePressEvent(self, event):
         point = event.position().toPoint()
         item = self.itemAt(point)
-        on_node = isinstance(item, Node) or (item is not None and isinstance(item.parentItem(), Node))
-        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and not on_node):
+        if item is not None and not isinstance(item, Node):
+            item = item.parentItem()
+        if event.button() == Qt.LeftButton and isinstance(item, Node):
+            self.select_node(item.key)
+            event.accept()
+        elif event.button() in (Qt.LeftButton, Qt.MiddleButton):
             self.pan_position = point
             self.viewport().setCursor(Qt.ClosedHandCursor)
             event.accept()

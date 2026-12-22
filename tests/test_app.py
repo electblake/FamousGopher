@@ -83,6 +83,102 @@ class FamousGopherTests(unittest.TestCase):
         reopened.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         self.assertTrue(reopened.visit.isEnabled())
 
+    def test_people_selection_refreshes_by_id_and_dock_placement_is_restored(self):
+        window = self.window
+        history = window.history
+        self.assertEqual(window.people_dock.windowTitle(), "People")
+        self.assertEqual(window.dockWidgetArea(window.people_dock), Qt.RightDockWidgetArea)
+        self.assertEqual(window.dockWidgetArea(window.person_dock), Qt.RightDockWidgetArea)
+        self.assertIn(window.people_dock.toggleViewAction(), window.view_menu.actions())
+        self.assertFalse(window.add_to_graph.isEnabled())
+        first = self.save_test_person("nm9000001", "1980-01-01")
+        second = self.save_test_person("nm9000002", "1985-02-02")
+        self.assertEqual(history.count(), 2)
+        self.assertNotEqual(history.item(0).text(), history.item(1).text())
+        self.assertEqual(history.currentItem().data(Qt.UserRole), first)
+
+        QTest.mouseClick(history.viewport(), Qt.LeftButton, pos=history.visualItemRect(history.item(0)).center())
+        self.assertEqual(window.shown_person, second)
+        self.assertIn("1985-02-02", window.details.toPlainText())
+        QTest.keyClick(history, Qt.Key_Down)
+        self.assertEqual(window.shown_person, first)
+        self.assertIn("1980-01-01", window.details.toPlainText())
+
+        self.save_test_person("nm9000001", "1980-03-03")
+        self.assertEqual(history.currentRow(), 0)
+        self.assertEqual(history.currentItem().data(Qt.UserRole), first)
+        self.assertIn("1980-03-03", window.details.toPlainText())
+        history.clearSelection()
+        self.assertEqual(window.details.toPlainText(), "")
+        self.assertFalse(window.add_to_graph.isEnabled())
+
+        window.addDockWidget(Qt.LeftDockWidgetArea, window.people_dock)
+        window.close()
+        reopened = Window(self.root, self.settings)
+        self.addCleanup(reopened.close)
+        reopened.show()
+        self.assertEqual(reopened.dockWidgetArea(reopened.people_dock), Qt.LeftDockWidgetArea)
+        self.assertEqual(reopened.history.count(), 2)
+
+    def test_people_graph_actions_use_the_selected_or_clicked_person(self):
+        window = self.window
+        history = window.history
+        first = self.save_test_person("nm9000001", "1980-01-01")
+        second = self.save_test_person("nm9000002", "1985-02-02")
+        window.library.store_credits(
+            [("tt0000001", "A Title", "movie", 2000)],
+            {"nm9000002": "Alex Example"}, [("tt0000001", "nm9000002", 1)],
+        )
+        window.workspace.setCurrentWidget(window.graph)
+        graph = window.graph.view
+        self.assertIsNone(graph.anchor)
+        QTest.keyClick(history, Qt.Key_Up)
+        self.assertEqual(window.shown_person, second)
+        self.assertIsNone(graph.anchor)
+        QTest.mouseClick(window.add_to_graph, Qt.LeftButton)
+        self.assertEqual(graph.anchor, ("person", second))
+        self.assertIn((("person", second), ("title", "tt0000001")), graph.edges)
+
+        QTest.keyClick(history, Qt.Key_Down)
+        self.assertEqual(window.shown_person, first)
+        self.assertEqual(graph.anchor, ("person", second))
+        node = graph.nodes[("person", second)]
+        QTest.mouseClick(graph.viewport(), Qt.LeftButton, pos=graph.mapFromScene(node.pos()))
+        self.assertEqual(window.shown_person, second)
+
+        window.workspace.setCurrentIndex(0)
+        QTest.mouseClick(window.add_to_graph, Qt.LeftButton)
+        self.assertIs(window.workspace.currentWidget(), window.graph)
+        self.assertIs(graph.nodes[("person", second)], node)
+
+        selected_at_menu = []
+
+        def choose_action():
+            menu = QApplication.activePopupWidget()
+            action, = menu.actions()
+            selected_at_menu.append((history.currentItem().data(Qt.UserRole), action.text()))
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+
+        for tab in (window.workspace.widget(0), window.graph):
+            window.workspace.setCurrentWidget(tab)
+            history.setCurrentRow(0)
+            clicked = history.visualItemRect(history.item(1)).center()
+            self.assertEqual(history.itemAt(clicked).data(Qt.UserRole), first)
+            QTimer.singleShot(0, choose_action)
+            history.customContextMenuRequested.emit(clicked)
+            self.assertIs(window.workspace.currentWidget(), window.graph)
+            self.assertEqual(graph.anchor, ("person", first))
+            self.assertEqual(window.shown_person, first)
+            self.assertIn("1980-01-01", window.details.toPlainText())
+        self.assertEqual(selected_at_menu, [(second, "Add to Graph"), (second, "Add to Graph")])
+
+    def save_test_person(self, source_id, birth_date):
+        return self.window.save_person({
+            "id": source_id, "name": "Alex Example", "url": f"https://www.imdb.com/name/{source_id}/",
+            "scanned": "2026-12-22", "personal_details": {}, "facts": {"birthDate": birth_date},
+            "official_sites": [],
+        })
+
     def test_scan_finishes_on_graph_without_replacing_search_input(self):
         window = self.window
         query = "  Renee Example  "
