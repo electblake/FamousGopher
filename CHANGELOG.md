@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
 ### Added
 
 - Added click-through navigation between cast and credits, with Person details following Graph selection.
 - Added source-profile linking for scans and duplicate merges that preserve evidence, links, and cast connections.
+
+### Changed
+
+- Kept provider details in extraction and used person details to distinguish same-name records.
 
 ## [0.4.0] - 2026-12-22
 
