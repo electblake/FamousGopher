@@ -5,6 +5,8 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QApplication, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
+from .performer_fields import PERFORMER_FIELDS, performer_value
+
 
 FACT_LABELS = {
     "birthDate": "Birth date",
@@ -55,17 +57,21 @@ class ProfileProperties(QTableWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self.value_menu)
 
-    def set_person(self, person):
+    def set_person(self, person, links=()):
         self.setRowCount(0)
         if person is None:
             return
         self.add_property("Name", person["name"])
         facts = person["facts"]
         details = person["personal_details"]
+        performer = person.get("performer", {})
+        labels = {PERFORMER_FIELDS[key] for key, value in performer.items() if display_value(value)}
         for label, value in details.items():
+            if label in labels:
+                continue
             if label in DATE_PROPERTIES:
                 date_key, place_label, details_label = DATE_PROPERTIES[label]
-                if facts.get(date_key):
+                if facts.get(date_key) or FACT_LABELS[date_key] in labels:
                     if match := DATE_AND_PLACE.fullmatch(display_value(value)):
                         if not details.get(place_label):
                             self.add_property(place_label, match[1])
@@ -74,9 +80,13 @@ class ProfileProperties(QTableWidget):
                     continue
             self.add_property(label, value)
         for key, value in facts.items():
-            self.add_property(FACT_LABELS[key], value)
-        urls = list(dict.fromkeys(site["url"] for site in person["official_sites"] if site["url"]))
-        self.add_property("Official sites", urls, urls)
+            if FACT_LABELS[key] not in labels:
+                self.add_property(FACT_LABELS[key], value)
+        for key, value in performer.items():
+            self.add_property(PERFORMER_FIELDS[key], performer_value(key, value))
+        for kind, label in (("website", "Official sites"), ("social", "Social accounts")):
+            urls = [link["url"] for link in links if link["kind"] == kind]
+            self.add_property(label, urls, urls)
         self.scrollToTop()
         self.schedule_row_layout()
 

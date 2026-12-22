@@ -6,6 +6,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem, QVBoxLayout
 
 from .evidence import MULTI_VALUE_FIELDS, field_values, mapped_property, normalized
+from .performer_fields import PERFORMER_FIELDS, performer_value
 from .profile_properties import FACT_LABELS, display_value
 
 
@@ -13,6 +14,8 @@ def property_label(key):
     section, field = key
     if section == "facts":
         return FACT_LABELS[field]
+    if section == "performer":
+        return PERFORMER_FIELDS[field]
     return "Name" if section == "identity" else field
 
 
@@ -51,7 +54,8 @@ class ProfileReview(QDialog):
         person = self.library.person(self.person_id)
         self.current = {}
         for section, values in (("identity", {"name": person["name"]}),
-                                ("personal_details", person["personal_details"]), ("facts", person["facts"])):
+                                ("personal_details", person["personal_details"]), ("facts", person["facts"]),
+                                ("performer", person.get("performer", {}))):
             for field, value in values.items():
                 key = mapped_property(section, field, normalized(field, value))
                 self.current[key] = value
@@ -92,7 +96,7 @@ class ProfileReview(QDialog):
         multiple = key[1] in MULTI_VALUE_FIELDS
         for comparable, candidate in self.evidence[key].items():
             selected = comparable in current
-            label = display_value(candidate["value"])
+            label = display_value(performer_value(key[1], candidate["value"]))
             if not multiple and selected:
                 label = f"{label} (Current)"
             item = QListWidgetItem(label, self.candidates)
@@ -114,7 +118,7 @@ class ProfileReview(QDialog):
             return
         candidate = self.evidence[tuple(key)][item.data(Qt.UserRole)]
         for row in candidate["sources"]:
-            value = display_value(row["value"])
+            value = display_value(performer_value(key[1], row["value"]))
             if row["provider"] is None:
                 profiles = json.loads(row["source_profiles"])
                 sources = ", ".join(f"{profile['provider']} ({profile['source_id']})" for profile in profiles)

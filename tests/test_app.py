@@ -20,6 +20,7 @@ from famousgopher.app import Window
 from famousgopher.browser import browser_context
 from famousgopher.imdb import scan, search_url
 from famousgopher.person_choice import PersonChoice
+from famousgopher.person_links import PersonLinks
 from famousgopher.profile_review import ProfileReview
 
 PROFILE = "https://www.imdb.com/name/nm1234567/?ref_=fn_all_nme_1"
@@ -84,6 +85,8 @@ class FamousGopherTests(unittest.TestCase):
                       "jobTitle": ["Actor", "Writer"]},
             "official_sites": [{"label": "Website", "url": website}],
         })
+        window.library.save_link(person_id, website, "website", "Website")
+        window.show_person(person_id)
         self.assertEqual(profile_rows(window), {
             "Name": "Renée Example", "Birthplace": "Montréal, Québec", "Piercings": "No", "Birth date": "1978-05-20",
             "Biography": biography.strip(), "Professions": "Actor\nWriter", "Official sites": website,
@@ -148,6 +151,66 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(set(profile_rows(window)["Professions"].splitlines()), {"Actor", "Writer"})
         self.assertEqual(profile_rows(window)["Birth date"], "1980-03-03")
         self.assertNotIn("example.org", profile_text(window))
+
+    def test_performer_fields_and_approved_links_reopen_as_profile_data(self):
+        window = self.window
+        links = [
+            {"url": "https://example.org/", "label": "Website"},
+            {"url": "https://instagram.com/example", "label": "Instagram"},
+            {"url": "https://youtube.com/@example", "label": "YouTube"},
+        ]
+        scan = {"id": "nm9000001", "name": "Alex Example", "url": "https://www.imdb.com/name/nm9000001/",
+                "scanned": "2026-12-22", "facts": {}, "personal_details": {"Birthplace": "Toronto"},
+                "official_sites": links, "performer": {
+                    "alias_list": ["Alex A.", "A. Example"], "disambiguation": "Performer",
+                    "gender": "Nonbinary", "ethnicity": "Published ethnicity", "country": "Canada",
+                    "birthdate": "1980-01", "death_date": "2025", "hair_color": "Brown",
+                    "eye_color": "Hazel", "skin_color": "Published complexion", "tattoos": "Arm",
+                    "piercings": False, "height_cm": 175, "weight": 65, "measurements": "32-24-34 in",
+                    "fake_tits": False, "penis_length": 12.5, "circumcised": False,
+                    "career_start": "2002", "career_end": "2024-05",
+                }}
+        saved = window.save_person(scan)
+        another = {**scan, "id": "alex-example", "url": "https://example.org/people/alex-example",
+                   "official_sites": [links[1]]}
+        window.save_person(another, saved)
+        self.assertEqual(len(window.library.link_candidates(saved)[links[1]["url"]]), 2)
+        self.assertNotIn("Official sites", profile_rows(window))
+
+        dialog = PersonLinks(window, window.library, saved)
+        self.addCleanup(dialog.close)
+        for link in links:
+            row = next(i for i in range(dialog.candidates.count())
+                       if dialog.candidates.item(i).text() == link["url"])
+            dialog.candidates.setCurrentRow(row)
+            QTimer.singleShot(0, lambda: QApplication.activeModalWidget().save.click())
+            dialog.accept_link.click()
+        self.assertEqual(dialog.candidates.count(), 0)
+        window.library.save_link(saved, "https://instagram.com/another", "social", "Second account")
+        window.library.save_link(saved, links[0]["url"], "website", "Personal site")
+        window.save_person({**another, "official_sites": []})
+        window.close()
+        reopened = Window(self.root, self.settings)
+        self.addCleanup(reopened.close)
+        reopened.load_person(reopened.history.item(0))
+        values = profile_rows(reopened)
+        self.assertEqual(reopened.library.person(saved)["performer"], scan["performer"])
+        self.assertEqual(values["Birth date"], "1980-01")
+        self.assertEqual(values["Birthplace"], "Toronto")
+        self.assertEqual(values["Country"], "Canada")
+        self.assertEqual(values["Breast augmentation"], "No")
+        self.assertEqual(values["Circumcision"], "No")
+        self.assertEqual(values["Height"], "175 cm")
+        self.assertEqual(values["Measurements"], "32-24-34 in")
+        self.assertEqual(values["Weight"], "65 kg")
+        self.assertEqual(values["Penis length"], "12.5 cm")
+        self.assertEqual(values["Official sites"], links[0]["url"])
+        self.assertEqual(len(values["Social accounts"].splitlines()), 3)
+        self.assertIn("Personal site", [link["label"] for link in reopened.library.links(saved)])
+        reopened.library.remove_link(saved, links[2]["url"])
+        reopened.save_person(scan)
+        self.assertNotIn(links[2]["url"], reopened.library.link_candidates(saved))
+        self.assertNotIn(links[2]["url"], profile_text(reopened))
 
     def test_provider_dock_controls_search(self):
         window = self.window
@@ -317,11 +380,12 @@ class FamousGopherTests(unittest.TestCase):
         self.assertIn(("person", saved_id), window.graph.view.nodes)
         self.assertEqual(window.history.currentRow(), 0)
         details = profile_text(window)
-        for value in ("Renée Example", "1.75 m", "Actor", "https://example.org/"):
+        for value in ("Renée Example", "1.75 m", "Actor"):
             self.assertIn(value, details)
         self.assertEqual(window.history.currentItem().text(), "Renée Example")
         self.assertNotIn("imdb.com", profile_text(window))
-        self.assertEqual(window.details.item(window.details.rowCount() - 1, 1).data(Qt.UserRole), ["https://example.org/"])
+        self.assertIn("https://example.org/", window.library.link_candidates(saved_id))
+        self.assertNotIn("https://example.org/", details)
 
         QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(0).center())
         self.assertEqual(window.query.text(), query)
@@ -588,7 +652,7 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(reopened.query.text(), name)
         self.assertIn("A <script> & B", profile_text(reopened))
         self.assertIn("Actor\nWriter", profile_text(reopened))
-        self.assertIn("https://example.org/", profile_text(reopened))
+        self.assertIn("https://example.org/", reopened.library.link_candidates(reopened.shown_person))
         self.assertNotIn("·", reopened.history.item(0).text())
         self.assertEqual(reopened.output.toPlainText(), "")
         self.assertTrue(reopened.visit.isEnabled())

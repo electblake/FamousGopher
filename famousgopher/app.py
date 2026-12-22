@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from .graph import GraphPanel
 from .library import Library
 from .person_choice import PersonChoice, person_labels
+from .person_links import PersonLinks
 from .profile_properties import ProfileProperties
 from .profile_review import ProfileReview
 from .profiles import BrowserProfiles, button, row
@@ -86,7 +87,8 @@ class Window(QMainWindow):
         person_layout.setContentsMargins(0, 0, 0, 0)
         person_layout.addWidget(self.details)
         self.review_button = button("Review values…", self.review_selected)
-        person_layout.addWidget(self.review_button)
+        self.links_button = button("Links…", self.manage_links)
+        person_layout.addLayout(row(self.review_button, self.links_button))
         self.merge_button = button("Merge duplicate…", self.merge_selected)
         person_layout.addWidget(self.merge_button)
         self.person_dock = self.dock("Profile", "person", person_panel, Qt.RightDockWidgetArea)
@@ -269,11 +271,13 @@ class Window(QMainWindow):
         if person_id is None:
             self.details.set_person(None)
             self.review_button.hide()
+            self.links_button.hide()
             self.merge_button.hide()
             return
         person = self.library.person(person_id)
-        self.details.set_person(person)
+        self.details.set_person(person, self.library.links(person_id))
         self.review_button.setVisible(person["scanned"] is not None)
+        self.links_button.show()
         self.merge_button.setVisible(self.library.has_other_person(person_id))
         return person
 
@@ -337,6 +341,13 @@ class Window(QMainWindow):
         self.populate_history()
         if self.workspace.currentWidget() is self.graph:
             self.graph.refresh()
+        self.show_person(person_id)
+
+    def manage_links(self):
+        person_id = self.shown_person
+        dialog = PersonLinks(self, self.library, person_id)
+        dialog.exec()
+        dialog.deleteLater()
         self.show_person(person_id)
 
     def save_scan(self, person):

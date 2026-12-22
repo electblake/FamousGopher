@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS person_links (
     label TEXT NOT NULL,
     PRIMARY KEY (person_id, url)
 );
+CREATE TABLE IF NOT EXISTS rejected_links (
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    url TEXT NOT NULL,
+    PRIMARY KEY (person_id, url)
+);
 CREATE VIEW IF NOT EXISTS latest_scans AS
     SELECT p.person_id, MAX(s.id) AS scan_id
     FROM scans AS s JOIN profiles AS p USING (provider, source_id)
@@ -170,6 +175,7 @@ class Library:
                 "personal_details": person["personal_details"],
                 "facts": person["facts"],
                 "official_sites": {site["url"]: site for site in person["official_sites"]},
+                "performer": person.get("performer", {}),
             }
             db.executemany("INSERT INTO observations VALUES (?, ?, ?, ?)", (
                 (scan_id, section, field, json.dumps(value, ensure_ascii=False, sort_keys=True))
@@ -261,6 +267,48 @@ class Library:
                 ORDER BY provider, source_id
             """, (person_id,)).fetchall()
 
+    def links(self, person_id):
+        with closing(self.connect()) as db:
+            return db.execute("""
+                SELECT url, kind, label FROM person_links WHERE person_id = ? ORDER BY label, url
+            """, (person_id,)).fetchall()
+
+    def link_candidates(self, person_id):
+        with closing(self.connect()) as db:
+            rows = db.execute("""
+                SELECT o.field AS url, o.value, s.provider, s.source_id, s.url AS source_url, s.scanned_at
+                FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id AND o.section = 'official_sites'
+                WHERE p.person_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM person_links WHERE person_id = p.person_id AND url = o.field)
+                  AND NOT EXISTS (SELECT 1 FROM rejected_links WHERE person_id = p.person_id AND url = o.field)
+                ORDER BY o.field, s.scanned_at DESC, s.id DESC
+            """, (person_id,)).fetchall()
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row["url"], []).append({**dict(row), "label": json.loads(row["value"])["label"]})
+        return grouped
+
+    def save_link(self, person_id, url, kind, label, previous_url=None):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if previous_url is not None and previous_url != url:
+                self._remove_link(db, person_id, previous_url)
+            db.execute("""
+                INSERT INTO person_links VALUES (?, ?, ?, ?)
+                ON CONFLICT(person_id, url) DO UPDATE SET kind = excluded.kind, label = excluded.label
+            """, (person_id, url, kind, label))
+            db.execute("DELETE FROM rejected_links WHERE person_id = ? AND url = ?", (person_id, url))
+
+    @staticmethod
+    def _remove_link(db, person_id, url):
+        db.execute("DELETE FROM person_links WHERE person_id = ? AND url = ?", (person_id, url))
+        db.execute("INSERT INTO rejected_links VALUES (?, ?) ON CONFLICT DO NOTHING", (person_id, url))
+
+    def remove_link(self, person_id, url):
+        with closing(self.connect()) as db, db:
+            self._remove_link(db, person_id, url)
+
     def merge_people(self, keep_id, duplicate_id):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -293,6 +341,10 @@ class Library:
                 ON CONFLICT(person_id, url) DO NOTHING
             """, (keep_id, duplicate_id))
             db.execute("""
+                INSERT INTO rejected_links
+                SELECT ?, url FROM rejected_links WHERE person_id = ? ON CONFLICT DO NOTHING
+            """, (keep_id, duplicate_id))
+            db.execute("""
                 INSERT INTO cast_credits (title_id, person_id, billing)
                 SELECT title_id, ?, billing FROM cast_credits WHERE person_id = ?
                 ON CONFLICT(title_id, person_id) DO UPDATE SET billing = MIN(billing, excluded.billing)
@@ -300,6 +352,7 @@ class Library:
             db.execute("UPDATE profiles SET person_id = ? WHERE person_id = ?", (keep_id, duplicate_id))
             db.execute("DELETE FROM selected_values WHERE person_id = ?", (duplicate_id,))
             db.execute("DELETE FROM person_links WHERE person_id = ?", (duplicate_id,))
+            db.execute("DELETE FROM rejected_links WHERE person_id = ?", (duplicate_id,))
             db.execute("DELETE FROM cast_credits WHERE person_id = ?", (duplicate_id,))
             db.execute("DELETE FROM people WHERE id = ?", (duplicate_id,))
 
@@ -320,7 +373,7 @@ class Library:
             """, (person_id,)).fetchone()
             identity = db.execute("SELECT name FROM display_names WHERE id = ?", (person_id,)).fetchone()
             fields = {"identity": {"name": identity["name"]}, "personal_details": {},
-                      "facts": {}, "official_sites": {}}
+                      "facts": {}, "official_sites": {}, "performer": {}}
             # A principal cast record can have a linked source before its first biographical scan.
             if scan is None:
                 source = db.execute("""
@@ -347,12 +400,15 @@ class Library:
                 SELECT url, label FROM person_links WHERE person_id = ? ORDER BY url
             """, (person_id,)):
                 fields["official_sites"][row["url"]] = dict(row)
-            return {
+            result = {
                 "id": source_id, "url": url, "scanned": scanned,
                 "name": fields["identity"]["name"], "facts": fields["facts"],
                 "personal_details": fields["personal_details"],
                 "official_sites": list(fields["official_sites"].values()),
             }
+            if fields["performer"]:
+                result["performer"] = fields["performer"]
+            return result
 
     def store_credits(self, titles, names, credits):
         with closing(self.connect()) as db, db:

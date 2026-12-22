@@ -3,9 +3,11 @@ import re
 from calendar import month_abbr, month_name
 from decimal import Decimal
 
-MULTI_VALUE_FIELDS = {"jobTitle", "Alternative names", "Aliases", "Occupations", "Agencies",
+from .performer_fields import PERFORMER_FIELDS, performer_value
+
+MULTI_VALUE_FIELDS = {"jobTitle", "alias_list", "Alternative names", "Aliases", "Occupations", "Agencies",
                       "Countries of citizenship"}
-DATE_FIELDS = {"birthDate", "deathDate", "Career start", "Career end", "Born", "Died"}
+DATE_FIELDS = {"birthDate", "deathDate", "Birth date", "Death date", "Career start", "Career end", "Born", "Died"}
 MONTHS = {name.casefold(): number for names in (month_name, month_abbr)
           for number, name in enumerate(names) if name}
 NAMED_DATE = re.compile(r"([A-Za-z]+)\s+(?:(\d{1,2}),?\s+)?(\d{4})")
@@ -33,6 +35,8 @@ def iso_date(year, month=None, day=None):
 
 
 def normalized(field, value):
+    value = performer_value(field, value)
+    field = PERFORMER_FIELDS.get(field, field)
     if isinstance(value, list):
         return [normalized(field, item) for item in value]
     if not isinstance(value, str):

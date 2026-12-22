@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added performer identity, appearance, measurements, and career properties to Profile.
+- Added editing and source review for official websites and social accounts.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
