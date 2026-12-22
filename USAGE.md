@@ -10,6 +10,8 @@ IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\
 
 Famous Birthdays publishes biography sections and birthplace information. The inspected profiles did not expose separately labeled appearance, measurements, anatomy, or career dates.
 
+Search can also collect an English Wikipedia biography or a Wikidata person record. Wikipedia reads the article lead and published infobox fields. Wikidata keeps statement references and the date precision supplied by the source. Both leave unpublished profile fields unset.
+
 Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
 
 ## Screen credits

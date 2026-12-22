@@ -14,7 +14,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QMessageBox
 
 from famousgopher.app import Window
 from famousgopher.browser import browser_context
@@ -151,6 +151,36 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(set(profile_rows(window)["Professions"].splitlines()), {"Actor", "Writer"})
         self.assertEqual(profile_rows(window)["Birth date"], "1980-03-03")
         self.assertNotIn("example.org", profile_text(window))
+
+    def test_api_scan_uses_the_confirmed_search_result(self):
+        window = self.window
+        window.hosts["www.wikidata.org"].setCheckState(Qt.Checked)
+        window.query.setText("Alex Example")
+        responses = {
+            "api-find": [("Q101", "Alex Example", "Writer"), ("Q102", "Alex Example", "Actor")],
+            "api-read": {"id": "Q102", "name": "Alex Example", "url": "https://www.wikidata.org/wiki/Q102",
+                         "scanned": "2026-12-22", "personal_details": {}, "official_sites": [],
+                         "facts": {"jobTitle": ["Actor"]}},
+        }
+        requested = []
+        start = window.process.start
+
+        def fixture(executable, arguments):
+            action, provider, value = arguments[-3:]
+            requested.append((action, provider, value))
+            payload = json.dumps(responses[action])
+            start(executable, ["-c", "import sys; sys.stdout.write(sys.argv[1])", payload])
+
+        with patch.object(window.process, "start", side_effect=fixture), patch.object(
+                QInputDialog, "getItem", return_value=("Alex Example (Actor, Q102)", True)):
+            finished = QSignalSpy(window.process.finished)
+            window.visit.click()
+            self.assertTrue(finished.wait(5000))
+            self.assertTrue(finished.wait(5000))
+        self.assertEqual(requested, [("api-find", "www.wikidata.org", "Alex Example"),
+                                     ("api-read", "www.wikidata.org", "Q102")])
+        self.assertEqual(profile_rows(window)["Professions"], "Actor")
+        self.assertEqual(window.library.person_id("wikidata.org", "Q102"), window.shown_person)
 
     def test_performer_fields_and_approved_links_reopen_as_profile_data(self):
         window = self.window
@@ -660,7 +690,7 @@ class FamousGopherTests(unittest.TestCase):
     def test_directory_scans(self):
         from famousgopher.providers import BABEPEDIA, BIRTHDAYS, FREEONES, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 4)
+        self.assertEqual(self.window.sites.rowCount(), 6)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)
         for host in (BIRTHDAYS, BABEPEDIA, FREEONES):

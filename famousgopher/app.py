@@ -9,12 +9,13 @@ from platformdirs import user_config_path, user_data_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
+    QApplication, QDialog, QDockWidget, QInputDialog, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
     QTabWidget,
     QVBoxLayout, QWidget,
 )
 
+from .api_providers import API_PROVIDERS
 from .graph import GraphPanel
 from .library import Library
 from .person_choice import PersonChoice, person_labels
@@ -117,7 +118,8 @@ class Window(QMainWindow):
             dock.setVisible(visible)
 
     def providers_panel(self):
-        self.sites = QTableWidget(len(PROVIDERS), 2)
+        sources = (*PROVIDERS, *API_PROVIDERS)
+        self.sites = QTableWidget(len(sources), 2)
         self.sites.setHorizontalHeaderLabels(["Site", "Last"])
         self.sites.verticalHeader().hide()
         self.sites.horizontalHeader().setStretchLastSection(True)
@@ -125,12 +127,12 @@ class Window(QMainWindow):
         self.sites.setColumnWidth(0, 175)
         self.sites.setColumnWidth(1, 95)
         self.sites.setFixedHeight(self.sites.horizontalHeader().sizeHint().height()
-                                    + self.sites.rowHeight(0) * len(PROVIDERS) + 2 * self.sites.frameWidth())
+                                    + self.sites.rowHeight(0) * len(sources) + 2 * self.sites.frameWidth())
         self.sites.setEditTriggers(QTableWidget.NoEditTriggers)
         self.sites.setSelectionBehavior(QTableWidget.SelectRows)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
         self.hosts = {}
-        for index, site in enumerate(PROVIDERS):
+        for index, site in enumerate(sources):
             host = QTableWidgetItem(site.removeprefix("www."))
             enabled = self.settings.value(f"enabled/{site}", False, type=bool)
             host.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
@@ -386,12 +388,16 @@ class Window(QMainWindow):
         site = self.pending.pop(0)
         self.settings.setValue(f"providers/{site}/last_used", date.today().isoformat())
         self.refresh_last_used(site)
-        self.run_worker("scan", str(self.profiles.profile), self.search_name, site)
+        if site in API_PROVIDERS:
+            self.api_site = site
+            self.run_worker("api-find", site, self.search_name)
+        else:
+            self.run_worker("scan", str(self.profiles.profile), self.search_name, site)
 
     def run_worker(self, action, profile, value, *sites):
         self.action = action
         self.statusBar().show()
-        self.statusBar().showMessage("Searching profiles…" if action == "scan" else "Chrome session open")
+        self.statusBar().showMessage("Chrome session open" if action == "open" else "Searching profiles…")
         self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker",
                                             action, profile, value, *sites])
 
@@ -405,7 +411,10 @@ class Window(QMainWindow):
     def finished(self, code, status):
         self.statusBar().clearMessage()
         self.statusBar().hide()
-        if self.action == "scan" and code == 0:
+        if self.action == "api-find" and code == 0:
+            results = json.loads(bytes(self.process.readAllStandardOutput()))
+            self.choose_result(results)
+        elif self.action in {"scan", "api-read"} and code == 0:
             self.scan_target = self.save_scan(json.loads(bytes(self.process.readAllStandardOutput())))
             if self.scan_target is not None:
                 if self.workspace.currentWidget() is not self.graph:
@@ -413,6 +422,21 @@ class Window(QMainWindow):
                     self.show_person(self.scan_target)
                 if self.pending:
                     self.scan_next()
+
+    def choose_result(self, results):
+        if not results:
+            self.statusBar().showMessage("No matching people", 5000)
+            return
+        if len(results) == 1:
+            source_id = results[0][0]
+        else:
+            entries = {f"{name} ({description + ', ' if description else ''}{source_id})": source_id
+                       for source_id, name, description in results}
+            selected, accepted = QInputDialog.getItem(self, "Choose a match", "Person", list(entries), editable=False)
+            if not accepted:
+                return
+            source_id = entries[selected]
+        self.run_worker("api-read", self.api_site, source_id)
 
     def closeEvent(self, event):
         if self.graph.extraction.is_busy():

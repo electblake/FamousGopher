@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS normalized_observations (
     PRIMARY KEY (scan_id, section, field),
     FOREIGN KEY (scan_id, section, field) REFERENCES observations(scan_id, section, field)
 );
+CREATE TABLE IF NOT EXISTS source_statements (
+    scan_id INTEGER NOT NULL REFERENCES scans(id),
+    section TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    normalized TEXT NOT NULL,
+    statement TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS statements_by_scan ON source_statements(scan_id, section, field);
 CREATE TABLE IF NOT EXISTS selected_values (
     person_id INTEGER NOT NULL REFERENCES people(id),
     section TEXT NOT NULL,
@@ -176,6 +185,7 @@ class Library:
                 "facts": person["facts"],
                 "official_sites": {site["url"]: site for site in person["official_sites"]},
                 "performer": person.get("performer", {}),
+                "source_identifiers": person.get("external_ids", {}),
             }
             db.executemany("INSERT INTO observations VALUES (?, ?, ?, ?)", (
                 (scan_id, section, field, json.dumps(value, ensure_ascii=False, sort_keys=True))
@@ -186,6 +196,12 @@ class Library:
                 (scan_id, section, field, json.dumps(normalized(field, value), ensure_ascii=False, sort_keys=True))
                 for section, values in fields.items() if section != "official_sites"
                 for field, value in values.items()
+            ))
+            db.executemany("INSERT INTO source_statements VALUES (?, ?, ?, ?, ?, ?)", (
+                (scan_id, entry["section"], entry["field"], json.dumps(entry["value"], ensure_ascii=False),
+                 json.dumps(normalized(entry["field"], entry["value"]), ensure_ascii=False),
+                 json.dumps(entry["statement"], ensure_ascii=False))
+                for entry in person.get("source_statements", ())
             ))
             return person_id
 
@@ -202,16 +218,24 @@ class Library:
             observations = db.execute("""
                 SELECT o.section AS section, o.field AS field, o.value, n.value AS normalized,
                        s.provider, s.source_id AS source_id, s.url, s.scanned_at AS scanned_at,
-                       NULL AS source_profiles
+                       NULL AS source_profiles, NULL AS statement
                 FROM profiles AS p JOIN scans AS s USING (provider, source_id)
                 JOIN observations AS o ON o.scan_id = s.id
                 JOIN normalized_observations AS n USING (scan_id, section, field)
-                WHERE p.person_id = ? AND o.section != 'official_sites'
+                WHERE p.person_id = ? AND o.section NOT IN ('official_sites', 'source_identifiers')
+                  AND NOT EXISTS (SELECT 1 FROM source_statements AS w WHERE w.scan_id = o.scan_id
+                                  AND w.section = o.section AND w.field = o.field)
                 UNION ALL
-                SELECT section, field, value, NULL, NULL, NULL, NULL, NULL, source_profiles
+                SELECT w.section, w.field, w.value, w.normalized, s.provider, s.source_id, s.url, s.scanned_at,
+                       NULL, w.statement
+                FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN source_statements AS w ON w.scan_id = s.id
+                WHERE p.person_id = ? AND w.section NOT IN ('official_sites', 'source_identifiers')
+                UNION ALL
+                SELECT section, field, value, NULL, NULL, NULL, NULL, NULL, source_profiles, NULL
                 FROM merge_conflicts WHERE person_id = ?
                 ORDER BY scanned_at DESC, field, source_id
-            """, (person_id, person_id)).fetchall()
+            """, (person_id, person_id, person_id)).fetchall()
         evidence = {}
         for row in observations:
             raw = json.loads(row["value"])
@@ -249,6 +273,8 @@ class Library:
 
     def source_matches(self, person):
         links = [person["url"], *(site["url"] for site in person["official_sites"])]
+        identifiers = json.dumps(person.get("external_ids", {}))
+        provider = urlsplit(person["url"]).hostname.removeprefix("www.")
         with closing(self.connect()) as db:
             return {row["person_id"] for row in db.execute("""
                 SELECT person_id FROM profiles WHERE url IN (SELECT value FROM json_each(?))
@@ -258,7 +284,14 @@ class Library:
                 SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
                 JOIN observations AS o ON o.scan_id = s.id AND o.section = 'official_sites'
                 WHERE o.field IN (SELECT value FROM json_each(?))
-            """, (json.dumps(links),) * 3)}
+                UNION
+                SELECT p.person_id FROM profiles AS p JOIN json_each(?) AS ids
+                    ON p.provider = ids.key AND p.source_id = ids.value
+                UNION
+                SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id AND o.section = 'source_identifiers'
+                WHERE o.field = ? AND json_extract(o.value, '$') = ?
+            """, (json.dumps(links),) * 3 + (identifiers, provider, person["id"]))}
 
     def profile_sources(self, person_id):
         with closing(self.connect()) as db:
@@ -316,7 +349,7 @@ class Library:
                 INSERT INTO selected_values (person_id, section, field, value)
                 SELECT ?, o.section, o.field, o.value
                 FROM earliest_scans AS s JOIN observations AS o ON o.scan_id = s.scan_id
-                WHERE s.person_id = ? AND o.section != 'official_sites'
+                WHERE s.person_id = ? AND o.section NOT IN ('official_sites', 'source_identifiers')
                 ON CONFLICT(person_id, section, field) DO NOTHING
             """, (keep_id, keep_id))
             db.execute("""
@@ -385,7 +418,7 @@ class Library:
             for row in db.execute("""
                 SELECT o.section, o.field, o.value, 0 AS priority, o.rowid AS position
                 FROM earliest_scans AS earliest JOIN observations AS o ON o.scan_id = earliest.scan_id
-                WHERE earliest.person_id = ? AND o.section != 'official_sites'
+                WHERE earliest.person_id = ? AND o.section NOT IN ('official_sites', 'source_identifiers')
                 UNION ALL
                 SELECT o.section, o.field, o.value, 0, o.rowid
                 FROM profiles AS p JOIN scans AS s USING (provider, source_id)
