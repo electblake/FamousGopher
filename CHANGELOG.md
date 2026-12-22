@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+### Added
+
+- Added single-person searches across IMDb, Famous Birthdays, Babepedia, and FreeOnes in Google Chrome.
+- Added a Providers panel for selecting sites and tracking when each was last used.
+- Added persistent Chrome profiles with separate session data.
+- Saved biographical details and links in per-source JSON records that can be reopened from Saved people.
+- Added a Windows x64 installer with a private Python runtime and a Start menu shortcut.

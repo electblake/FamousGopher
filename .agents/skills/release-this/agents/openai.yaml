@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release This"
+  short_description: "Build and publish the next FamousGopher release"
+  default_prompt: "Use $release-this to build, commit, and publish the next FamousGopher version on GitHub."
