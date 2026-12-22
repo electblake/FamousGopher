@@ -1,21 +1,34 @@
-"""Run Chrome outside the Qt event loop."""
+"""Run browser and dataset operations outside the Qt event loop."""
 import json
 import sys
 from pathlib import Path
 
 from .browser import browser_context, open_browser
+from .imdb_credits import find_records, import_credits
+from .library import IMDB, Library
 from .providers import PROVIDERS
 
 
 def main():
-    action, profile, value, *sites = sys.argv[1:]
+    action, location, value, *extra = sys.argv[1:]
     if action == "open":
-        open_browser(profile, value)
+        open_browser(location, value)
     elif action == "scan":
-        with browser_context(Path(profile), headless=False) as context:
-            site, = sites
+        with browser_context(Path(location), headless=False) as context:
+            site, = extra
             person = PROVIDERS[site](context.pages[0], value)
         print(json.dumps(person))
+    elif action == "find-credits":
+        print(json.dumps(find_records(Path(location), value)))
+    elif action == "add-credits":
+        root, = extra
+        library = Library(Path(root))
+        if value.startswith("nm"):
+            import_credits(library, Path(location), {value}, set())
+            print(json.dumps(["person", library.person_id(IMDB, value)]))
+        else:
+            import_credits(library, Path(location), set(), {value})
+            print(json.dumps(["title", value]))
 
 
 if __name__ == "__main__":

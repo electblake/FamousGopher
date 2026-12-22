@@ -10,7 +10,9 @@ Select a browser profile to activate it. Double-click to rename. Close the profi
 
 ## Screen credits
 
-For personal, non-commercial use, get `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) and put them in one folder. Pass IMDb title IDs to load their principal cast and name IDs to load titles where those people have a principal cast credit. For example, these IDs select Peaky Blinders and Cillian Murphy.
+Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Choose it with **IMDb datasets…**, then use **Find in IMDb** to search for people or titles to add. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
+
+You can also import by IMDb ID from PowerShell. These IDs select Peaky Blinders and Cillian Murphy.
 
 ```powershell
 uv run python -m famousgopher.data import-credits C:\IMDb tt2442560 nm0614165

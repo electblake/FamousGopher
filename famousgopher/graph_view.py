@@ -1,0 +1,288 @@
+"""A selectable scene of people, titles and their cast relationships."""
+from collections import defaultdict
+from math import cos, hypot, sin, sqrt
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+)
+
+
+CONTROLS = {
+    "center": ("Center force", 0, 100, 12),
+    "repulsion": ("Node repulsion", 0, 200, 85),
+    "strength": ("Link strength", 0, 100, 45),
+    "distance": ("Link distance", 45, 400, 145),
+    "size": ("Node size", 8, 40, 18),
+}
+DEFAULTS = {key: limits[-1] for key, limits in CONTROLS.items()}
+
+
+class Node(QGraphicsPathItem):
+    def __init__(self, key):
+        super().__init__()
+        self.key = key
+        self.velocity = QPointF()
+        self.setFlag(QGraphicsItem.ItemIsSelectable)
+        self.label = QGraphicsSimpleTextItem(self)
+        self.label.setAcceptedMouseButtons(Qt.NoButton)
+
+    def describe(self, name, description):
+        metrics = QFontMetrics(self.label.font())
+        self.label.setText(metrics.elidedText(name, Qt.ElideRight, 164))
+        self.setToolTip(description)
+
+    def resize(self, size):
+        bounds = QRectF(-size / 2, -size / 2, size, size)
+        path = QPainterPath()
+        if self.key[0] == "person":
+            path.addEllipse(bounds)
+        else:
+            path.addRoundedRect(bounds, 3, 3)
+        self.setPath(path)
+        width = self.label.boundingRect().width()
+        self.label.setPos(-width / 2, size / 2 + 4)
+
+    def restyle(self, palette):
+        color = QColor("#418dc7") if self.key[0] == "person" else QColor("#df994f")
+        self.setBrush(color)
+        self.label.setBrush(palette.text())
+        self.setZValue(2 if self.isSelected() else 1)
+        self.setPen(QPen(palette.text().color(), 2.5) if self.isSelected()
+                    else QPen(color.darker(135), 1))
+
+    def paint(self, painter, option, widget=None):
+        painter.setBrush(self.brush())
+        painter.setPen(self.pen())
+        painter.drawPath(self.path())
+
+
+class GraphView(QGraphicsView):
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setSceneRect(-100_000, -100_000, 200_000, 200_000)
+        self.setRenderHint(QPainter.Antialiasing)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nodes = {}
+        self.edges = {}
+        self.options = DEFAULTS.copy()
+        self.anchor = None
+        self.pan_position = None
+        self.steps_left = 0
+        self.clock = QTimer(self, interval=16)
+        self.clock.timeout.connect(self.step)
+        self.scene().selectionChanged.connect(self.selection_changed)
+        self.setBackgroundBrush(self.palette().base())
+        self.centerOn(QPointF())
+
+    def edge_pen(self):
+        base = self.palette().base().color()
+        text = self.palette().text().color()
+        color = QColor.fromRgbF(
+            .65 * base.redF() + .35 * text.redF(),
+            .65 * base.greenF() + .35 * text.greenF(),
+            .65 * base.blueF() + .35 * text.blueF(),
+        )
+        return QPen(color, 1.5)
+
+    def refresh(self, descriptions, edges, focus=None):
+        scene = self.scene()
+        changed = self.nodes.keys() != descriptions.keys() or self.edges.keys() != edges
+        for key in self.edges.keys() - edges:
+            scene.removeItem(self.edges.pop(key))
+        for key in self.nodes.keys() - descriptions.keys():
+            scene.removeItem(self.nodes.pop(key))
+        if self.anchor not in self.nodes:
+            self.anchor = None
+
+        adjacent = defaultdict(list)
+        for a, b in edges:
+            adjacent[a].append(b)
+            adjacent[b].append(a)
+        missing = descriptions.keys() - self.nodes.keys()
+        if focus in missing:
+            self.add_node(focus, self.mapToScene(self.viewport().rect().center()))
+            missing.remove(focus)
+        center = self.nodes[self.anchor].pos() if self.anchor is not None else QPointF()
+        for index, key in enumerate(sorted(missing)):
+            neighbors = [self.nodes[neighbor].pos() for neighbor in adjacent[key]
+                         if neighbor in self.nodes and neighbor not in missing]
+            origin = sum(neighbors, QPointF()) / len(neighbors) if neighbors else center
+            angle = index * 2.399963
+            radius = self.options["distance"] * (.45 + .28 * sqrt(index + 1))
+            self.add_node(key, origin + QPointF(cos(angle), sin(angle)) * radius)
+        for key, (name, description) in descriptions.items():
+            node = self.nodes[key]
+            node.describe(name, description)
+            node.resize(self.options["size"])
+
+        pen = self.edge_pen()
+        for key in edges - self.edges.keys():
+            edge = scene.addLine(0, 0, 0, 0, pen)
+            edge.setAcceptedMouseButtons(Qt.NoButton)
+            self.edges[key] = edge
+        self.update_edges()
+        if focus is not None:
+            scene.clearSelection()
+            self.nodes[focus].setSelected(True)
+            self.anchor = focus
+            self.centerOn(self.nodes[focus])
+        if changed or focus is not None:
+            self.wake()
+
+    def add_node(self, key, position):
+        node = Node(key)
+        node.setPos(position)
+        self.scene().addItem(node)
+        self.nodes[key] = node
+        node.restyle(self.palette())
+
+    def selection_changed(self):
+        selected = self.scene().selectedItems()
+        self.anchor = selected[0].key if selected else None
+        for node in self.nodes.values():
+            node.restyle(self.palette())
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange:
+            self.setBackgroundBrush(self.palette().base())
+            self.selection_changed()
+            pen = self.edge_pen()
+            for edge in self.edges.values():
+                edge.setPen(pen)
+
+    def set_option(self, key, value):
+        self.options[key] = value
+        if key == "size":
+            for node in self.nodes.values():
+                node.resize(value)
+        self.wake()
+
+    def wake(self):
+        self.steps_left = 300
+        if self.isVisible() and self.nodes:
+            self.clock.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.steps_left and self.nodes:
+            self.clock.start()
+
+    def hideEvent(self, event):
+        self.clock.stop()
+        super().hideEvent(event)
+
+    def mousePressEvent(self, event):
+        point = event.position().toPoint()
+        item = self.itemAt(point)
+        on_node = isinstance(item, Node) or (item is not None and isinstance(item.parentItem(), Node))
+        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and not on_node):
+            self.pan_position = point
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.pan_position is None:
+            super().mouseMoveEvent(event)
+            return
+        point = event.position().toPoint()
+        delta = self.pan_position - point
+        horizontal, vertical = self.horizontalScrollBar(), self.verticalScrollBar()
+        horizontal.setValue(horizontal.value() + delta.x())
+        vertical.setValue(vertical.value() + delta.y())
+        self.pan_position = point
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if self.pan_position is None:
+            super().mouseReleaseEvent(event)
+        else:
+            self.pan_position = None
+            self.viewport().unsetCursor()
+            event.accept()
+
+    def wheelEvent(self, event):
+        amount = event.angleDelta().y()
+        if amount:
+            self.zoom(1.18 ** (amount / 120))
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus):
+            self.zoom(1 / 1.18 if event.key() == Qt.Key_Minus else 1.18)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def zoom(self, factor):
+        current = self.transform().m11()
+        scale = min(3, max(.13, current * factor)) / current
+        self.scale(scale, scale)
+
+    def update_edges(self):
+        for (a, b), edge in self.edges.items():
+            start, end = self.nodes[a].pos(), self.nodes[b].pos()
+            edge.setLine(start.x(), start.y(), end.x(), end.y())
+
+    def step(self):
+        gap = self.options["distance"]
+        center = self.nodes[self.anchor].pos() if self.anchor is not None else QPointF()
+        nodes = list(self.nodes.values())
+        positions = [node.pos() for node in nodes]
+        index = {node.key: i for i, node in enumerate(nodes)}
+        pull = self.options["center"] * .0008
+        forces = [(center - point) * pull for point in positions]
+        self.repel(positions, forces, gap * 2)
+
+        spring = self.options["strength"] * .0011
+        for a, b in self.edges:
+            i, j = index[a], index[b]
+            delta = positions[j] - positions[i]
+            distance = hypot(delta.x(), delta.y())
+            if distance:
+                force = delta * (spring * (distance - gap) / distance)
+                forces[i] += force
+                forces[j] -= force
+
+        largest_step = 0
+        for node, point, force in zip(nodes, positions, forces):
+            if node.key == self.anchor:
+                node.velocity = QPointF()
+                continue
+            velocity = (node.velocity + force) * .66
+            speed = hypot(velocity.x(), velocity.y())
+            node.velocity = velocity * (22 / speed) if speed > 22 else velocity
+            node.setPos(point + node.velocity)
+            largest_step = max(largest_step, speed)
+
+        self.update_edges()
+        self.steps_left -= 1
+        if not self.steps_left or largest_step < .09:
+            self.steps_left = 0
+            self.clock.stop()
+
+    def repel(self, positions, forces, reach):
+        cells = defaultdict(list)
+        power = self.options["repulsion"] * 390
+        for i, point in enumerate(positions):
+            x, y = int(point.x() // reach), int(point.y() // reach)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for j in cells.get((x + dx, y + dy), ()):
+                        delta = point - positions[j]
+                        distance = hypot(delta.x(), delta.y())
+                        if distance < reach:
+                            direction = delta / distance if distance else QPointF(1, 0)
+                            push = power * (1 - distance / reach) / max(24, distance) ** 2
+                            force = direction * push
+                            forces[i] += force
+                            forces[j] -= force
+            cells[x, y].append(i)

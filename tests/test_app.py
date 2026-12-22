@@ -1,6 +1,8 @@
+import gzip
 import json
 import os
 import sys
+from math import hypot
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QProcess, QSettings, Qt
+from PySide6.QtCore import QPoint, QProcess, QSettings, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox
 
@@ -109,6 +111,7 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(window.workspace.currentIndex(), 1)
         saved_id = window.history.currentItem().data(Qt.UserRole)
         self.assertEqual(window.library.person(saved_id), person)
+        self.assertIn(("person", saved_id), window.graph.view.nodes)
         self.assertEqual(window.history.currentRow(), 0)
         details = window.details.toPlainText()
         for value in ("Renée Example", "imdb.com", "1.75 m", "Actor", "https://example.org/", "2026-12-22"):
@@ -122,6 +125,96 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(window.query.text(), "")
         self.assertEqual(window.details.toPlainText(), "")
         self.assertEqual(window.history.selectedItems(), [])
+
+    def test_graph_import_focus_and_layout_survive_search_saves(self):
+        window = self.window
+        title_id = "tt2442560"
+        actor_id = "nm0614165"
+        datasets = {
+            "title.basics": [
+                "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear",
+                f"{title_id}\ttvSeries\tPeaky Blinders\tPeaky Blinders\t0\t2013",
+                "tt0000001\tmovie\tPeaky Blinders\tPeaky Blinders\t0\t1990",
+            ],
+            "name.basics": ["nconst\tprimaryName\tbirthYear", f"{actor_id}\tCillian Murphy\t1976"],
+            "title.principals": ["tconst\tordering\tnconst\tcategory", f"{title_id}\t1\t{actor_id}\tactor"],
+        }
+        for name, lines in datasets.items():
+            with gzip.open(self.root / f"{name}.tsv.gz", "wt", encoding="utf-8") as file:
+                file.write("\n".join(lines) + "\n")
+        self.settings.setValue("graph/imdb_datasets", str(self.root))
+        window.workspace.setCurrentWidget(window.graph)
+        picker = window.graph.picker
+        picker.open()
+        self.addCleanup(picker.process.waitForFinished)
+        self.addCleanup(picker.process.kill)
+        picker.query.setText("Peaky Blinders")
+        finished = QSignalSpy(picker.process.finished)
+        QTest.mouseClick(picker.lookup, Qt.LeftButton)
+        self.assertTrue(finished.wait(5000))
+        self.assertEqual(picker.process.exitCode(), 0, picker.stderr.toPlainText())
+        self.assertEqual(picker.results.count(), 2)
+        show = next(picker.results.item(i) for i in range(picker.results.count())
+                    if "TV show, 2013" in picker.results.item(i).text())
+        picker.results.setCurrentItem(show)
+        finished = QSignalSpy(picker.process.finished)
+        QTest.mouseClick(picker.add, Qt.LeftButton)
+        self.assertTrue(finished.wait(5000))
+        self.assertEqual(picker.process.exitCode(), 0, picker.stderr.toPlainText())
+        self.assertFalse(picker.isVisible())
+
+        graph = window.graph.view
+        title = ("title", title_id)
+        actor = ("person", window.library.person_id("imdb.com", actor_id))
+        link = (actor, title)
+        self.assertEqual(set(graph.nodes), {actor, title})
+        self.assertEqual(set(graph.edges), {link})
+        self.assertTrue(graph.nodes[title].isSelected())
+        offset = graph.mapFromScene(graph.nodes[title].pos()) - graph.viewport().rect().center()
+        self.assertLessEqual(hypot(offset.x(), offset.y()), 2)
+
+        QTest.mouseClick(window.graph.layout_button, Qt.LeftButton)
+        self.assertTrue(window.graph.inputs["center"].isVisible())
+        graph.clock.stop()
+        previous = graph.nodes[actor].pos()
+        window.graph.inputs["distance"].setValue(220)
+        graph.step()
+        self.assertNotEqual(graph.nodes[actor].pos(), previous)
+        previous_size = graph.nodes[actor].boundingRect().width()
+        window.graph.inputs["size"].setValue(32)
+        self.assertGreater(graph.nodes[actor].boundingRect().width(), previous_size)
+        window.graph.reset_controls()
+        self.assertEqual(graph.options["distance"], 145)
+        self.assertEqual(graph.options["size"], 18)
+        self.assertTrue(graph.nodes[title].isSelected())
+
+        window.workspace.setCurrentIndex(0)
+        window.save_person({
+            "id": "nm1234567", "name": "Renée Example", "url": PROFILE,
+            "personal_details": {}, "facts": {}, "official_sites": [], "scanned": "2026-12-22",
+        })
+        window.workspace.setCurrentWidget(window.graph)
+        self.assertEqual(len(graph.nodes), 3)
+        self.assertEqual(set(graph.edges), {link})
+        self.assertTrue(graph.nodes[title].isSelected())
+
+        picker.open()
+        picker.query.setText(title_id)
+        self.assertEqual(picker.results.count(), 1)
+        picker.results.setCurrentRow(0)
+        QTest.mouseClick(picker.add, Qt.LeftButton)
+        self.assertEqual(len(graph.nodes), 3)
+        self.assertTrue(graph.nodes[title].isSelected())
+        viewport = graph.viewport()
+        start = QPoint(8, 8)
+        center = graph.mapFromScene(graph.nodes[title].pos())
+        QTest.mousePress(viewport, Qt.LeftButton, pos=start)
+        QTest.mouseMove(viewport, start + QPoint(30, 40))
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=start + QPoint(30, 40))
+        self.assertEqual(graph.mapFromScene(graph.nodes[title].pos()) - center, QPoint(30, 40))
+        self.assertTrue(graph.nodes[title].isSelected())
+        QTest.keyClick(graph, Qt.Key_Plus)
+        self.assertGreater(graph.transform().m11(), 1)
 
     def test_profiles(self):
         dock = self.window.profiles

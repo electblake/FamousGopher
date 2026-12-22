@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added people and titles to Graph from the saved library or local IMDb datasets.
+- Added a force-directed cast graph with pan, zoom, and adjustable layout controls.
+- Refreshed Graph when Search saved a person while preserving the selected node.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

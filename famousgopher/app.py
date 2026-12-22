@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .graph import GraphPanel
 from .library import Library
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
@@ -71,7 +72,9 @@ class Window(QMainWindow):
         self.setCentralWidget(self.workspace)
         search = QWidget()
         self.workspace.addTab(search, "Search")
-        self.workspace.addTab(QWidget(), "Graph")
+        self.graph = GraphPanel(self.library, self.settings)
+        self.workspace.addTab(self.graph, "Graph")
+        self.workspace.currentChanged.connect(self.workspace_changed)
         body = QVBoxLayout(search)
         self.query = QLineEdit()
         self.query.setPlaceholderText("Person’s name")
@@ -231,6 +234,12 @@ class Window(QMainWindow):
         person_id = self.library.save_person(person)
         self.populate_history(person_id)
         self.details.setHtml(person_html(self.library.person(person_id)))
+        if self.workspace.currentWidget() is self.graph:
+            self.graph.refresh()
+
+    def workspace_changed(self, index):
+        if self.workspace.widget(index) is self.graph:
+            self.graph.refresh()
 
     def refresh_controls(self):
         idle = self.process.state() == QProcess.NotRunning
@@ -271,6 +280,9 @@ class Window(QMainWindow):
                 self.scan_next()
 
     def closeEvent(self, event):
+        if self.graph.picker.is_busy():
+            event.ignore()
+            return
         if self.process.state() != QProcess.NotRunning:
             event.ignore()
             self.statusBar().showMessage("Close the Chrome session before exiting.")

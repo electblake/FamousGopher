@@ -210,6 +210,18 @@ class Library:
         with closing(self.connect()) as db:
             return db.execute("SELECT * FROM titles ORDER BY name, source_id").fetchall()
 
+    def graph_snapshot(self):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            people = db.execute("""
+                SELECT n.id, n.name, GROUP_CONCAT(p.provider || '/' || p.source_id, ', ') AS sources
+                FROM display_names AS n JOIN profiles AS p ON p.person_id = n.id
+                GROUP BY n.id, n.name ORDER BY n.name COLLATE NOCASE, n.id
+            """).fetchall()
+            titles = db.execute("SELECT * FROM titles ORDER BY name COLLATE NOCASE, source_id").fetchall()
+            edges = db.execute("SELECT person_id, title_id FROM cast_credits").fetchall()
+            return people, titles, edges
+
     def person_id(self, provider, source_id):
         with closing(self.connect()) as db:
             return db.execute("""
