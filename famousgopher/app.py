@@ -12,7 +12,7 @@ from PySide6.QtGui import QActionGroup, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QDockWidget, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
-    QTextBrowser,
+    QTabWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
@@ -27,7 +27,10 @@ FIELDS = {
 
 def person_html(person):
     source = urlsplit(person["url"]).hostname.removeprefix("www.")
-    parts = [f'<p><a href="{escape(person["url"])}">{escape(source)}</a></p>']
+    parts = [
+        f'<h2>{escape(person["name"])}</h2>',
+        f'<p><a href="{escape(person["url"])}">{escape(source)}</a></p>',
+    ]
     for label, value in person["personal_details"].items():
         text = escape(value.replace(" · ", ", "))
         parts.append(f"<p><b>{escape(label)}</b><br>{text}</p>")
@@ -61,8 +64,11 @@ class Window(QMainWindow):
         self.resize(1180, 640)
         self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
+        self.workspace = QTabWidget()
+        self.setCentralWidget(self.workspace)
         search = QWidget()
-        self.setCentralWidget(search)
+        self.workspace.addTab(search, "Search")
+        self.workspace.addTab(QWidget(), "Graph")
         body = QVBoxLayout(search)
         self.query = QLineEdit()
         self.query.setPlaceholderText("Person’s name")
@@ -71,9 +77,7 @@ class Window(QMainWindow):
         self.query.textChanged.connect(self.refresh_controls)
         self.query.textEdited.connect(self.clear_result)
         body.addLayout(row(self.query, self.visit, button("Clear", self.clear)))
-        self.details = QTextBrowser()
-        self.details.setOpenExternalLinks(True)
-        body.addWidget(self.details)
+        body.addStretch()
         self.providers_panel()
         self.history = QListWidget()
         self.history.itemClicked.connect(self.load_person)
@@ -89,10 +93,15 @@ class Window(QMainWindow):
         self.view_menu.addAction(self.profiles.toggleViewAction())
         self.profiles.open_requested.connect(
             lambda path: self.run_worker("open", path, "about:blank"))
+        self.details = QTextBrowser()
+        self.details.setOpenExternalLinks(True)
+        self.person_dock = self.dock("Person", "person", self.details, Qt.RightDockWidgetArea)
+        self.splitDockWidget(self.profiles, self.person_dock, Qt.Vertical)
         self.output = QPlainTextEdit(readOnly=True)
         self.activity = self.dock("Activity", "activity", self.output, Qt.BottomDockWidgetArea)
         self.resizeDocks([self.providers_dock, self.profiles], [380, 320], Qt.Horizontal)
         self.resizeDocks([self.providers_dock, left], [220, 390], Qt.Vertical)
+        self.resizeDocks([self.profiles, self.person_dock], [220, 390], Qt.Vertical)
         self.activity.hide()
         self.process = QProcess(self)
         self.process.readyReadStandardError.connect(self.show_stderr)
@@ -202,7 +211,7 @@ class Window(QMainWindow):
         self.history.clearSelection()
         self.details.clear()
 
-    def populate_history(self):
+    def populate_history(self, selected_path=None):
         self.history.clear()
         for path in sorted(self.people.glob("*.json"), key=lambda p: p.stat().st_mtime,
                            reverse=True):
@@ -210,6 +219,8 @@ class Window(QMainWindow):
             source = urlsplit(person["url"]).hostname.removeprefix("www.")
             item = QListWidgetItem(f"{person['name']} ({source})", self.history)
             item.setData(Qt.UserRole, str(path))
+            if path == selected_path:
+                self.history.setCurrentItem(item)
 
     def load_person(self, item):
         person = json.loads(Path(item.data(Qt.UserRole)).read_text(encoding="utf-8"))
@@ -219,9 +230,8 @@ class Window(QMainWindow):
     def save_person(self, person):
         path = self.people / f"{person['id']}.json"
         path.write_text(json.dumps(person, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.populate_history()
-        self.history.setCurrentRow(0)
-        self.load_person(self.history.currentItem())
+        self.populate_history(path)
+        self.details.setHtml(person_html(person))
 
     def refresh_controls(self):
         idle = self.process.state() == QProcess.NotRunning

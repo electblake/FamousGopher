@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Search and Graph tabs and a Person dock available from both tabs.
+- Kept the Search input intact when a finished scan saved a record and updated the Person dock.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

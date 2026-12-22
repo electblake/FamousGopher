@@ -1,4 +1,6 @@
+import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,7 +8,8 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QProcess, QSettings, Qt
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox
 
 from famousgopher.app import Window
@@ -65,6 +68,59 @@ class FamousGopherTests(unittest.TestCase):
         self.assertFalse(reopened.visit.isEnabled())
         reopened.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         self.assertTrue(reopened.visit.isEnabled())
+
+    def test_scan_finishes_on_graph_without_replacing_search_input(self):
+        window = self.window
+        query = "  Renee Example  "
+        person = {
+            "id": "nm1234567", "name": "Renée Example", "url": PROFILE,
+            "personal_details": {"Height": "1.75 m"}, "facts": {"jobTitle": ["Actor"]},
+            "official_sites": [{"label": "Website", "url": "https://example.org/"}],
+            "scanned": "2026-12-22",
+        }
+        self.assertEqual(window.workspace.currentIndex(), 0)
+        self.assertEqual(window.workspace.tabText(0), "Search")
+        self.assertEqual(window.workspace.tabText(1), "Graph")
+        self.assertEqual(window.dockWidgetArea(window.person_dock), Qt.RightDockWidgetArea)
+        self.assertTrue(window.person_dock.isVisible())
+        self.assertFalse(window.workspace.isAncestorOf(window.details))
+
+        window.query.setText(query)
+        worker = "import sys; sys.stdin.readline(); sys.stdout.write(sys.argv[1])"
+        start = window.process.start
+        with patch.object(window.process, "start", side_effect=lambda *_: start(
+                sys.executable, ["-X", "utf8", "-c", worker, json.dumps(person)])):
+            window.visit.click()
+        self.addCleanup(window.process.waitForFinished)
+        self.addCleanup(window.process.kill)
+        self.assertTrue(window.process.waitForStarted())
+        self.assertFalse(window.visit.isEnabled())
+        tab_bar = window.workspace.tabBar()
+        QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(1).center())
+        self.assertEqual(window.workspace.currentIndex(), 1)
+        self.assertTrue(window.person_dock.isVisible())
+        self.assertEqual(window.details.toPlainText(), "")
+
+        finished = QSignalSpy(window.process.finished)
+        window.process.closeWriteChannel()
+        self.assertTrue(finished.wait(5000))
+        self.assertEqual(window.process.exitStatus(), QProcess.NormalExit)
+        self.assertEqual(window.process.exitCode(), 0)
+        self.assertEqual(window.workspace.currentIndex(), 1)
+        self.assertEqual(json.loads((window.people / "nm1234567.json").read_text(encoding="utf-8")), person)
+        self.assertEqual(window.history.currentRow(), 0)
+        details = window.details.toPlainText()
+        for value in ("Renée Example", "imdb.com", "1.75 m", "Actor", "https://example.org/", "2026-12-22"):
+            self.assertIn(value, details)
+        self.assertIn(f'href="{PROFILE.replace("&", "&amp;")}"', window.details.toHtml())
+
+        QTest.mouseClick(tab_bar, Qt.LeftButton, pos=tab_bar.tabRect(0).center())
+        self.assertEqual(window.query.text(), query)
+        self.assertEqual(window.details.toPlainText(), details)
+        window.clear()
+        self.assertEqual(window.query.text(), "")
+        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(window.history.selectedItems(), [])
 
     def test_profiles(self):
         dock = self.window.profiles
