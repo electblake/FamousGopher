@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added IMDb principal cast and screen credit storage with lookups from people and titles.
+- Added a command to back up the SQLite library.
+
+### Changed
+
+- Stored saved people and source-attributed scan history in SQLite.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

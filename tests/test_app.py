@@ -107,7 +107,8 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(window.process.exitStatus(), QProcess.NormalExit)
         self.assertEqual(window.process.exitCode(), 0)
         self.assertEqual(window.workspace.currentIndex(), 1)
-        self.assertEqual(json.loads((window.people / "nm1234567.json").read_text(encoding="utf-8")), person)
+        saved_id = window.history.currentItem().data(Qt.UserRole)
+        self.assertEqual(window.library.person(saved_id), person)
         self.assertEqual(window.history.currentRow(), 0)
         details = window.details.toPlainText()
         for value in ("Renée Example", "imdb.com", "1.75 m", "Actor", "https://example.org/", "2026-12-22"):
@@ -202,4 +203,4 @@ class FamousGopherTests(unittest.TestCase):
                 self.window.save_person(person)
         self.assertEqual(person["personal_details"], {"Country": "Canada"})
         self.assertEqual(self.window.history.count(), 3)
-        self.assertEqual(len(list(self.window.people.glob("*.json"))), 3)
+        self.assertEqual(len(self.window.library.saved_people()), 3)

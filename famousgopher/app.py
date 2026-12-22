@@ -2,7 +2,6 @@ import json
 import sys
 from datetime import date
 from html import escape
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import qt_themes
@@ -16,8 +15,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .providers import PROVIDERS
+from .library import Library
 from .profiles import BrowserProfiles, button, row
+from .providers import PROVIDERS
 
 FIELDS = {
     "birthDate": "Birth date", "deathDate": "Death date", "jobTitle": "Professions",
@@ -32,15 +32,13 @@ def person_html(person):
         f'<p><a href="{escape(person["url"])}">{escape(source)}</a></p>',
     ]
     for label, value in person["personal_details"].items():
-        text = escape(value.replace(" · ", ", "))
+        text = field_text(value)
         parts.append(f"<p><b>{escape(label)}</b><br>{text}</p>")
     for key, value in person["facts"].items():
         if (key == "birthDate" and "Born" in person["personal_details"]
                 or key == "deathDate" and "Died" in person["personal_details"]):
             continue
-        if isinstance(value, list):
-            value = ", ".join(map(str, value))
-        parts.append(f"<p><b>{FIELDS[key]}</b><br>{escape(str(value))}</p>")
+        parts.append(f"<p><b>{FIELDS[key]}</b><br>{field_text(value)}</p>")
     if person["official_sites"]:
         parts.append("<h3>Official sites</h3>")
     for site in person["official_sites"]:
@@ -49,8 +47,14 @@ def person_html(person):
         if label and label != url:
             parts.append(f"<b>{label}</b><br>")
         parts.append(f'<a href="{url}">{url}</a><br>')
-    parts.append(f"<p>Scanned {person['scanned']}</p>")
+    parts.append(f"<p>Scanned {escape(person['scanned'])}</p>")
     return "".join(parts)
+
+
+def field_text(value):
+    if isinstance(value, list):
+        value = ", ".join(map(str, value))
+    return escape(str(value).replace(" · ", ", "))
 
 
 class Window(QMainWindow):
@@ -58,8 +62,7 @@ class Window(QMainWindow):
         super().__init__()
         self.root = root
         self.settings = settings
-        self.people = root / "people"
-        self.people.mkdir(parents=True, exist_ok=True)
+        self.library = Library(root)
         self.setWindowTitle("FamousGopher")
         self.resize(1180, 640)
         self.view_menu = self.menuBar().addMenu("&View")
@@ -85,7 +88,7 @@ class Window(QMainWindow):
         layout = QVBoxLayout(library)
         layout.addWidget(self.history)
         layout.addWidget(button("Open folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(self.people)))))
+            QUrl.fromLocalFile(str(self.library.path.parent)))))
         left = self.dock("Saved people", "people", library, Qt.LeftDockWidgetArea)
         self.profiles = BrowserProfiles(self)
         self.profiles.setObjectName("browserProfiles")
@@ -211,27 +214,23 @@ class Window(QMainWindow):
         self.history.clearSelection()
         self.details.clear()
 
-    def populate_history(self, selected_path=None):
+    def populate_history(self, selected_id=None):
         self.history.clear()
-        for path in sorted(self.people.glob("*.json"), key=lambda p: p.stat().st_mtime,
-                           reverse=True):
-            person = json.loads(path.read_text(encoding="utf-8"))
-            source = urlsplit(person["url"]).hostname.removeprefix("www.")
-            item = QListWidgetItem(f"{person['name']} ({source})", self.history)
-            item.setData(Qt.UserRole, str(path))
-            if path == selected_path:
+        for person in self.library.saved_people():
+            item = QListWidgetItem(f"{person['name']} ({person['provider']})", self.history)
+            item.setData(Qt.UserRole, person["person_id"])
+            if person["person_id"] == selected_id:
                 self.history.setCurrentItem(item)
 
     def load_person(self, item):
-        person = json.loads(Path(item.data(Qt.UserRole)).read_text(encoding="utf-8"))
+        person = self.library.person(item.data(Qt.UserRole))
         self.query.setText(person["name"])
         self.details.setHtml(person_html(person))
 
     def save_person(self, person):
-        path = self.people / f"{person['id']}.json"
-        path.write_text(json.dumps(person, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.populate_history(path)
-        self.details.setHtml(person_html(person))
+        person_id = self.library.save_person(person)
+        self.populate_history(person_id)
+        self.details.setHtml(person_html(self.library.person(person_id)))
 
     def refresh_controls(self):
         idle = self.process.state() == QProcess.NotRunning
