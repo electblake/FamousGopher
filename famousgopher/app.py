@@ -9,7 +9,7 @@ from platformdirs import user_config_path, user_data_path
 from PySide6.QtCore import QProcess, QSettings, Qt, QUrl
 from PySide6.QtGui import QActionGroup, QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QDockWidget, QLineEdit, QListWidget,
+    QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
     QTabWidget, QTextBrowser,
     QVBoxLayout, QWidget,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .graph import GraphPanel
 from .library import Library
+from .person_choice import PersonChoice
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
 
@@ -26,12 +27,17 @@ FIELDS = {
 }
 
 
-def person_html(person):
+def person_html(person, sources):
     source = urlsplit(person["url"]).hostname.removeprefix("www.")
     parts = [
         f'<h2>{escape(person["name"])}</h2>',
         f'<p><a href="{escape(person["url"])}">{escape(source)}</a></p>',
     ]
+    if len(sources) > 1:
+        parts[1] = "<p>" + "<br>".join(
+            f'<a href="{escape(row["url"])}">{escape(row["provider"])} ({escape(row["source_id"])})</a>'
+            for row in sources
+        ) + "</p>"
     for label, value in person["personal_details"].items():
         text = field_text(value)
         parts.append(f"<p><b>{escape(label)}</b><br>{text}</p>")
@@ -48,7 +54,8 @@ def person_html(person):
         if label and label != url:
             parts.append(f"<b>{label}</b><br>")
         parts.append(f'<a href="{url}">{url}</a><br>')
-    parts.append(f"<p>Scanned {escape(person['scanned'])}</p>")
+    if person["scanned"] is not None:
+        parts.append(f"<p>Scanned {escape(person['scanned'])}</p>")
     return "".join(parts)
 
 
@@ -64,6 +71,9 @@ class Window(QMainWindow):
         self.root = root
         self.settings = settings
         self.library = Library(root)
+        self.search_person = None
+        self.shown_person = None
+        self.scan_target = None
         self.setWindowTitle("FamousGopher")
         self.resize(1180, 640)
         self.view_menu = self.menuBar().addMenu("&View")
@@ -101,7 +111,14 @@ class Window(QMainWindow):
             lambda path: self.run_worker("open", path, "about:blank"))
         self.details = QTextBrowser()
         self.details.setOpenExternalLinks(True)
-        self.person_dock = self.dock("Person", "person", self.details, Qt.RightDockWidgetArea)
+        person_panel = QWidget()
+        person_layout = QVBoxLayout(person_panel)
+        person_layout.setContentsMargins(0, 0, 0, 0)
+        person_layout.addWidget(self.details)
+        self.merge_button = button("Merge duplicate…", self.merge_selected)
+        person_layout.addWidget(self.merge_button)
+        self.person_dock = self.dock("Person", "person", person_panel, Qt.RightDockWidgetArea)
+        self.graph.view.focused.connect(self.graph_focused)
         self.splitDockWidget(self.profiles, self.person_dock, Qt.Vertical)
         self.output = QPlainTextEdit(readOnly=True)
         self.activity = self.dock("Activity", "activity", self.output, Qt.BottomDockWidgetArea)
@@ -215,7 +232,8 @@ class Window(QMainWindow):
 
     def clear_result(self):
         self.history.clearSelection()
-        self.details.clear()
+        self.search_person = None
+        self.show_person(None)
 
     def populate_history(self, selected_id=None):
         self.history.clear()
@@ -226,20 +244,91 @@ class Window(QMainWindow):
                 self.history.setCurrentItem(item)
 
     def load_person(self, item):
-        person = self.library.person(item.data(Qt.UserRole))
+        self.search_person = item.data(Qt.UserRole)
+        person = self.library.person(self.search_person)
         self.query.setText(person["name"])
-        self.details.setHtml(person_html(person))
+        if self.workspace.currentWidget() is self.graph:
+            self.graph.refresh(("person", self.search_person))
+        else:
+            self.show_person(self.search_person)
 
-    def save_person(self, person):
-        person_id = self.library.save_person(person)
+    def show_person(self, person_id):
+        self.shown_person = person_id
+        if person_id is None:
+            self.details.clear()
+            self.merge_button.hide()
+            return
+        person = self.library.person(person_id)
+        self.details.setHtml(person_html(person, self.library.profile_sources(person_id)))
+        self.merge_button.setVisible(self.library.has_other_person(person_id))
+
+    def save_person(self, person, target_id=None):
+        person_id = self.library.save_person(person, target_id)
+        self.search_person = person_id
         self.populate_history(person_id)
-        self.details.setHtml(person_html(self.library.person(person_id)))
         if self.workspace.currentWidget() is self.graph:
             self.graph.refresh()
+            self.graph_focused(self.graph.view.anchor)
+        else:
+            self.show_person(person_id)
+        return person_id
+
+    def graph_focused(self, focus):
+        if self.workspace.currentWidget() is not self.graph:
+            return
+        if focus is None:
+            self.show_person(self.search_person)
+        else:
+            kind, key = focus
+            self.show_person(key if kind == "person" else None)
 
     def workspace_changed(self, index):
         if self.workspace.widget(index) is self.graph:
             self.graph.refresh()
+            self.graph_focused(self.graph.view.anchor)
+        else:
+            self.show_person(self.search_person)
+
+    def merge_selected(self):
+        keep = self.shown_person
+        saved = self.library.person(keep)
+        sources = ", ".join(f"{row['provider']}/{row['source_id']}"
+                            for row in self.library.profile_sources(keep))
+        choices = [row for row in self.library.people_choices() if row["id"] != keep]
+        choices.sort(key=lambda row: row["name"].casefold() != saved["name"].casefold())
+        dialog = PersonChoice(self, "Merge duplicate", f"Keep {saved['name']}\n{sources}", choices,
+                              "Merge records")
+        if dialog.exec() == QDialog.Accepted:
+            duplicate = dialog.selected_id()
+            self.library.merge_people(keep, duplicate)
+            if self.scan_target == duplicate:
+                self.scan_target = keep
+            if self.search_person == duplicate:
+                self.search_person = keep
+            self.populate_history(keep)
+            if self.workspace.currentWidget() is self.graph:
+                self.graph.refresh(("person", keep))
+            self.show_person(keep)
+        dialog.deleteLater()
+
+    def save_scan(self, person):
+        linked = self.library.linked_person(person)
+        if linked is not None:
+            return self.save_person(person, linked)
+        choices = self.library.people_choices()
+        if not choices:
+            return self.save_person(person)
+        matches = self.library.source_matches(person)
+        choices.sort(key=lambda row: (row["id"] != self.scan_target, row["id"] not in matches,
+                                      row["name"].casefold() != person["name"].casefold()))
+        dialog = PersonChoice(self, "Link source profile", f"{person['name']}\n{person['url']}", choices,
+                              "Link profile", new_person=True, matches=matches)
+        result = dialog.exec()
+        selected_id = dialog.selected_id() if result == QDialog.Accepted else None
+        dialog.deleteLater()
+        if result != QDialog.Rejected:
+            return self.save_person(person, selected_id)
+        return None
 
     def refresh_controls(self):
         idle = self.process.state() == QProcess.NotRunning
@@ -251,6 +340,7 @@ class Window(QMainWindow):
     def start_scan(self):
         self.pending = self.selected_sites()
         self.search_name = self.query.text().strip()
+        self.scan_target = self.search_person
         self.scan_next()
 
     def scan_next(self):
@@ -275,8 +365,8 @@ class Window(QMainWindow):
         self.statusBar().clearMessage()
         self.statusBar().hide()
         if self.action == "scan" and code == 0:
-            self.save_person(json.loads(bytes(self.process.readAllStandardOutput())))
-            if self.pending:
+            self.scan_target = self.save_scan(json.loads(bytes(self.process.readAllStandardOutput())))
+            if self.scan_target is not None and self.pending:
                 self.scan_next()
 
     def closeEvent(self, event):

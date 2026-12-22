@@ -2,7 +2,7 @@
 from collections import defaultdict
 from math import cos, hypot, sin, sqrt
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
@@ -59,6 +59,8 @@ class Node(QGraphicsPathItem):
 
 
 class GraphView(QGraphicsView):
+    focused = Signal(object)
+
     def __init__(self):
         super().__init__()
         self.setScene(QGraphicsScene(self))
@@ -80,25 +82,25 @@ class GraphView(QGraphicsView):
         self.setBackgroundBrush(self.palette().base())
         self.centerOn(QPointF())
 
-    def edge_pen(self):
+    def edge_pen(self, active=False):
         base = self.palette().base().color()
         text = self.palette().text().color()
+        weight = .75 if active else .35
         color = QColor.fromRgbF(
-            .65 * base.redF() + .35 * text.redF(),
-            .65 * base.greenF() + .35 * text.greenF(),
-            .65 * base.blueF() + .35 * text.blueF(),
+            (1 - weight) * base.redF() + weight * text.redF(),
+            (1 - weight) * base.greenF() + weight * text.greenF(),
+            (1 - weight) * base.blueF() + weight * text.blueF(),
         )
-        return QPen(color, 1.5)
+        return QPen(color, 2 if active else 1.5)
 
     def refresh(self, descriptions, edges, focus=None):
         scene = self.scene()
         changed = self.nodes.keys() != descriptions.keys() or self.edges.keys() != edges
         for key in self.edges.keys() - edges:
             scene.removeItem(self.edges.pop(key))
-        for key in self.nodes.keys() - descriptions.keys():
-            scene.removeItem(self.nodes.pop(key))
-        if self.anchor not in self.nodes:
-            self.anchor = None
+        with QSignalBlocker(scene):
+            for key in self.nodes.keys() - descriptions.keys():
+                scene.removeItem(self.nodes.pop(key))
 
         adjacent = defaultdict(list)
         for a, b in edges:
@@ -108,7 +110,7 @@ class GraphView(QGraphicsView):
         if focus in missing:
             self.add_node(focus, self.mapToScene(self.viewport().rect().center()))
             missing.remove(focus)
-        center = self.nodes[self.anchor].pos() if self.anchor is not None else QPointF()
+        center = self.nodes[self.anchor].pos() if self.anchor in self.nodes else QPointF()
         for index, key in enumerate(sorted(missing)):
             neighbors = [self.nodes[neighbor].pos() for neighbor in adjacent[key]
                          if neighbor in self.nodes and neighbor not in missing]
@@ -128,10 +130,9 @@ class GraphView(QGraphicsView):
             self.edges[key] = edge
         self.update_edges()
         if focus is not None:
-            scene.clearSelection()
-            self.nodes[focus].setSelected(True)
-            self.anchor = focus
-            self.centerOn(self.nodes[focus])
+            self.focus_node(focus)
+        else:
+            self.selection_changed()
         if changed or focus is not None:
             self.wake()
 
@@ -144,18 +145,33 @@ class GraphView(QGraphicsView):
 
     def selection_changed(self):
         selected = self.scene().selectedItems()
+        previous = self.anchor
         self.anchor = selected[0].key if selected else None
-        for node in self.nodes.values():
+        nearby = {self.anchor}
+        for (a, b), edge in self.edges.items():
+            active = self.anchor in (a, b)
+            edge.setPen(self.edge_pen(active))
+            edge.setOpacity(1 if active or self.anchor is None else .28)
+            if active:
+                nearby.update((a, b))
+        for key, node in self.nodes.items():
             node.restyle(self.palette())
+            node.setOpacity(1 if key in nearby or self.anchor is None else .42)
+        if previous != self.anchor:
+            self.focused.emit(self.anchor)
+
+    def focus_node(self, key):
+        with QSignalBlocker(self.scene()):
+            self.scene().clearSelection()
+            self.nodes[key].setSelected(True)
+        self.selection_changed()
+        self.centerOn(self.nodes[key])
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.PaletteChange:
             self.setBackgroundBrush(self.palette().base())
             self.selection_changed()
-            pen = self.edge_pen()
-            for edge in self.edges.values():
-                edge.setPen(pen)
 
     def set_option(self, key, value):
         self.options[key] = value

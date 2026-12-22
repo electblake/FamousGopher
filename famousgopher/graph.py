@@ -1,11 +1,12 @@
 """Graph workspace, local record picker and IMDb dataset actions."""
 import json
 import sys
+from collections import Counter, defaultdict
 
 from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .graph_view import CONTROLS, GraphView
@@ -159,7 +160,9 @@ class GraphPanel(QWidget):
         super().__init__()
         self.library = library
         self.descriptions = {}
+        self.neighbors = defaultdict(list)
         self.view = GraphView()
+        self.view.focused.connect(self.update_connections)
         self.picker = RecordPicker(self, settings)
         self.picker.focused.connect(self.refresh)
 
@@ -182,6 +185,12 @@ class GraphPanel(QWidget):
 
         toolbar = row(button("Add…", self.picker.open))
         toolbar.addStretch(1)
+        self.connections = QPushButton()
+        self.connections.hide()
+        self.connection_menu = QMenu(self.connections)
+        self.connection_menu.aboutToShow.connect(self.populate_connections)
+        self.connections.setMenu(self.connection_menu)
+        toolbar.addWidget(self.connections)
         self.layout_button = QPushButton("Layout", checkable=True)
         self.layout_button.toggled.connect(controls.setVisible)
         toolbar.addWidget(self.layout_button)
@@ -193,6 +202,27 @@ class GraphPanel(QWidget):
     def reset_controls(self):
         for key, field in self.inputs.items():
             field.setValue(CONTROLS[key][-1])
+
+    def update_connections(self, focus):
+        self.connections.setVisible(bool(self.neighbors.get(focus)))
+        if focus is not None:
+            self.connections.setText("Credits" if focus[0] == "person" else "Main cast")
+
+    def populate_connections(self):
+        self.connection_menu.clear()
+        keys = self.neighbors[self.view.anchor]
+        if self.view.anchor[0] == "person":
+            keys = sorted(keys, key=lambda key: self.descriptions[key][0].casefold())
+        counts = Counter(self.descriptions[key][0] for key in keys)
+        for key in keys:
+            name, description = self.descriptions[key]
+            label, sources = description.rsplit("\n", 1)
+            if key[0] == "person":
+                label = name
+            if counts[name] > 1:
+                label = f"{label} ({sources})"
+            action = self.connection_menu.addAction(label)
+            action.triggered.connect(lambda checked=False, target=key: self.view.focus_node(target))
 
     def refresh(self, focus=None):
         people, titles, credits = self.library.graph_snapshot()
@@ -206,5 +236,12 @@ class GraphPanel(QWidget):
                 title["name"], describe(title["name"], title["kind"], title["year"], title["source_id"]))
             for title in titles
         })
-        links = {(("person", credit["person_id"]), ("title", credit["title_id"])) for credit in credits}
+        self.neighbors.clear()
+        links = set()
+        for credit in credits:
+            person, title = ("person", credit["person_id"]), ("title", credit["title_id"])
+            links.add((person, title))
+            self.neighbors[person].append(title)
+            self.neighbors[title].append(person)
         self.view.refresh(self.descriptions, links, focus)
+        self.update_connections(self.view.anchor)

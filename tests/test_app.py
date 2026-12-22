@@ -2,6 +2,7 @@ import gzip
 import json
 import os
 import sys
+from contextlib import closing
 from math import hypot
 import unittest
 from pathlib import Path
@@ -10,13 +11,14 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QPoint, QProcess, QSettings, Qt
+from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox
 
 from famousgopher.app import Window
 from famousgopher.browser import browser_context
 from famousgopher.imdb import scan, search_url
+from famousgopher.person_choice import PersonChoice
 
 PROFILE = "https://www.imdb.com/name/nm1234567/?ref_=fn_all_nme_1"
 HTML = """
@@ -215,6 +217,122 @@ class FamousGopherTests(unittest.TestCase):
         self.assertTrue(graph.nodes[title].isSelected())
         QTest.keyClick(graph, Qt.Key_Plus)
         self.assertGreater(graph.transform().m11(), 1)
+
+    def test_click_through_cast_and_credits_before_and_after_merge(self):
+        window = self.window
+        library = window.library
+        peaky, inception, oppenheimer = "tt2442560", "tt1375666", "tt15398776"
+        actor_source, duplicate_source, other_source = "nm0614165", "nm9000001", "nm9000002"
+        library.store_credits(
+            [(peaky, "Peaky Blinders", "tvSeries", 2013), (inception, "Inception", "movie", 2010),
+             (oppenheimer, "Oppenheimer", "movie", 2023)],
+            {actor_source: "Cillian Murphy", duplicate_source: "Cillian Murphy",
+             other_source: "Cillian Murphy", "nm0362766": "Tom Hardy"},
+            [(peaky, actor_source, 1), (inception, actor_source, 3), (inception, duplicate_source, 2),
+             (inception, "nm0362766", 1), (oppenheimer, duplicate_source, 1)],
+        )
+        keep_id = library.person_id("imdb.com", actor_source)
+        duplicate = library.person_id("imdb.com", duplicate_source)
+        other = library.person_id("imdb.com", other_source)
+        self.assertIsNone(library.person(keep_id)["scanned"])
+        for source, date in ((actor_source, "1976-05-25"), (duplicate_source, "1976-05-26")):
+            window.save_person({
+                "id": source, "name": "Cillian Murphy", "url": f"https://www.imdb.com/name/{source}/",
+                "personal_details": {}, "facts": {"birthDate": date}, "official_sites": [],
+                "scanned": "2026-12-22",
+            })
+        with closing(library.connect()) as db, db:
+            db.executemany("INSERT INTO selected_values VALUES (?, 'facts', 'birthDate', ?)",
+                           [(keep_id, '"1976-05-25"'), (duplicate, '"1976-05-26"')])
+            db.execute("INSERT INTO person_links VALUES (?, ?, 'social', 'Example')",
+                       (duplicate, "https://example.org/actor"))
+
+        window.workspace.setCurrentWidget(window.graph)
+        graph = window.graph.view
+        graph.focus_node(("title", peaky))
+        self.assertEqual(window.details.toPlainText(), "")
+        self.assertEqual(window.graph.connections.text(), "Main cast")
+
+        actor_position = graph.mapFromScene(graph.nodes[("person", keep_id)].pos())
+        QTest.mouseClick(graph.viewport(), Qt.LeftButton, pos=actor_position)
+        self.assertEqual(graph.anchor, ("person", keep_id))
+        self.assertIn("Cillian Murphy", window.details.toPlainText())
+        self.assertEqual(window.graph.connections.text(), "Credits")
+        window.graph.populate_connections()
+        inception_action = next(action for action in window.graph.connection_menu.actions()
+                                if action.text().startswith("Inception"))
+        inception_action.trigger()
+        self.assertEqual(graph.anchor, ("title", inception))
+        self.assertEqual(window.details.toPlainText(), "")
+        window.graph.populate_connections()
+        self.assertTrue(any(action.text().startswith("Tom Hardy")
+                            for action in window.graph.connection_menu.actions()))
+
+        graph.focus_node(("person", keep_id))
+        def confirm_merge():
+            dialog = QApplication.activeModalWidget()
+            dialog.query.setText(duplicate_source)
+            dialog.results.setCurrentRow(0)
+            dialog.choose.click()
+
+        QTimer.singleShot(0, confirm_merge)
+        window.merge_button.click()
+        self.assertEqual(graph.anchor, ("person", keep_id))
+        self.assertNotIn(("person", duplicate), graph.nodes)
+        self.assertIn(("person", other), graph.nodes)
+        self.assertEqual(library.person_id("imdb.com", duplicate_source), keep_id)
+        self.assertEqual({title["source_id"] for title in library.credits_for_person(keep_id)},
+                         {peaky, inception, oppenheimer})
+        self.assertEqual([row["id"] for row in library.main_cast(inception)].count(keep_id), 1)
+        self.assertIn("1976-05-25", window.details.toPlainText())
+        self.assertIn("https://example.org/actor", window.details.toPlainText())
+        with closing(library.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM scans").fetchone()[0], 2)
+            conflict, = db.execute("SELECT * FROM merge_conflicts")
+            self.assertEqual(json.loads(conflict["value"]), "1976-05-26")
+            self.assertEqual(json.loads(conflict["source_profiles"])[0]["source_id"], duplicate_source)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+        graph.focus_node(("title", peaky))
+        window.graph.populate_connections()
+        window.graph.connection_menu.actions()[0].trigger()
+        self.assertEqual(graph.anchor, ("person", keep_id))
+        window.graph.populate_connections()
+        next(action for action in window.graph.connection_menu.actions()
+             if action.text().startswith("Inception")).trigger()
+        self.assertEqual(graph.anchor, ("title", inception))
+        window.graph.populate_connections()
+        self.assertEqual(len(window.graph.connection_menu.actions()), 2)
+        self.assertEqual(window.details.toPlainText(), "")
+
+    def test_scan_link_choice_keeps_same_name_people_separate(self):
+        window = self.window
+        person = {"id": "nm1000001", "name": "Alex Example", "scanned": "2026-12-22",
+                  "url": "https://www.imdb.com/name/nm1000001/", "personal_details": {}, "facts": {},
+                  "official_sites": [{"label": "Site", "url": "https://example.org/alex"}]}
+        first = window.save_scan(person)
+        second_scan = {**person, "id": "nm1000002", "url": "https://www.imdb.com/name/nm1000002/",
+                       "official_sites": []}
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().done(PersonChoice.NEW_PERSON))
+        second = window.save_scan(second_scan)
+        self.assertNotEqual(first, second)
+        provider_scan = {**person, "id": "famousbirthdays.com-alex-example",
+                         "url": "https://www.famousbirthdays.com/people/alex-example.html"}
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
+        self.assertIsNone(window.save_scan(provider_scan))
+        self.assertIsNone(window.library.linked_person(provider_scan))
+
+        def confirm_link():
+            dialog = QApplication.activeModalWidget()
+            dialog.results.setCurrentRow(0)
+            dialog.choose.click()
+
+        QTimer.singleShot(0, confirm_link)
+        self.assertEqual(window.save_scan(provider_scan), first)
+        self.assertEqual(window.save_scan(provider_scan), first)
+        self.assertEqual(len(window.library.saved_people()), 2)
+        self.assertEqual(len(window.library.profile_sources(first)), 2)
+        self.assertEqual(len(window.library.profile_sources(second)), 1)
 
     def test_profiles(self):
         dock = self.window.profiles

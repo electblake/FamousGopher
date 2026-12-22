@@ -4,6 +4,8 @@ Run `uv run famousgopher` from the project folder on Windows with Google Chrome 
 
 Check providers, select a Chrome profile, enter one name and search. Sites run in table order. Complete verification and choose the person in the same tab when prompted. The site may open an exact match directly. A failed scan stops the sequence.
 
+To add a source to a saved person, select that person in **Saved people** and search. For an unfamiliar source profile, choose a saved person in **Link source profile** or use **Create person**. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
+
 IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. The provider and profile ID identify a source. A repeat scan shows the latest profile and keeps earlier field observations. Links shown from scans are reported by the source.
 
 Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
@@ -11,6 +13,8 @@ Select a browser profile to activate it. Double-click to rename. Close the profi
 ## Screen credits
 
 Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Choose it with **IMDb datasets…**, then use **Find in IMDb** to search for people or titles to add. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
+
+Select nodes in Graph or choose a connected record from **Main cast** or **Credits**. Person selections update the Person panel.
 
 You can also import by IMDb ID from PowerShell. These IDs select Peaky Blinders and Cillian Murphy.
 

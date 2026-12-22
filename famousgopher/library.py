@@ -10,7 +10,7 @@ IMDB = "imdb.com"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS profiles (
@@ -45,6 +45,15 @@ CREATE TABLE IF NOT EXISTS selected_values (
     field TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (person_id, section, field)
+);
+CREATE TABLE IF NOT EXISTS merge_conflicts (
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    source_person_id INTEGER NOT NULL,
+    source_profiles TEXT NOT NULL,
+    section TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (person_id, source_person_id, section, field)
 );
 CREATE TABLE IF NOT EXISTS person_links (
     person_id INTEGER NOT NULL REFERENCES people(id),
@@ -108,23 +117,25 @@ class Library:
         return db
 
     @staticmethod
-    def _person_id(db, provider, source_id, url, name):
+    def _person_id(db, provider, source_id, url, name, target_id=None):
         profile = db.execute("""
             SELECT person_id FROM profiles WHERE provider = ? AND source_id = ?
         """, (provider, source_id)).fetchone()
         if profile is not None:
             return profile["person_id"]
-        person_id = db.execute("INSERT INTO people (name) VALUES (?)", (name,)).lastrowid
+        person_id = target_id
+        if person_id is None:
+            person_id = db.execute("INSERT INTO people (name) VALUES (?)", (name,)).lastrowid
         db.execute("""
             INSERT INTO profiles (provider, source_id, person_id, url) VALUES (?, ?, ?, ?)
         """, (provider, source_id, person_id, url))
         return person_id
 
-    def save_person(self, person):
+    def save_person(self, person, target_id=None):
         provider = urlsplit(person["url"]).hostname.removeprefix("www.")
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            person_id = self._person_id(db, provider, person["id"], person["url"], person["name"])
+            person_id = self._person_id(db, provider, person["id"], person["url"], person["name"], target_id)
             db.execute("""
                 UPDATE profiles SET url = ? WHERE provider = ? AND source_id = ?
             """, (person["url"], provider, person["id"]))
@@ -144,6 +155,86 @@ class Library:
             ))
             return person_id
 
+    def linked_person(self, person):
+        provider = urlsplit(person["url"]).hostname.removeprefix("www.")
+        with closing(self.connect()) as db:
+            row = db.execute("""
+                SELECT person_id FROM profiles WHERE provider = ? AND source_id = ?
+            """, (provider, person["id"])).fetchone()
+            return row["person_id"] if row is not None else None
+
+    def people_choices(self):
+        with closing(self.connect()) as db:
+            return self._people_choices(db)
+
+    def has_other_person(self, person_id):
+        with closing(self.connect()) as db:
+            return bool(db.execute("SELECT EXISTS (SELECT 1 FROM people WHERE id != ?)",
+                                   (person_id,)).fetchone()[0])
+
+    @staticmethod
+    def _people_choices(db):
+        return db.execute("""
+            SELECT n.id, n.name, GROUP_CONCAT(p.provider || '/' || p.source_id, ', ') AS sources
+            FROM display_names AS n JOIN profiles AS p ON p.person_id = n.id
+            GROUP BY n.id, n.name ORDER BY n.name COLLATE NOCASE, n.id
+        """).fetchall()
+
+    def source_matches(self, person):
+        links = [person["url"], *(site["url"] for site in person["official_sites"])]
+        with closing(self.connect()) as db:
+            return {row["person_id"] for row in db.execute("""
+                SELECT person_id FROM profiles WHERE url IN (SELECT value FROM json_each(?))
+                UNION
+                SELECT person_id FROM person_links WHERE url IN (SELECT value FROM json_each(?))
+                UNION
+                SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id AND o.section = 'official_sites'
+                WHERE o.field IN (SELECT value FROM json_each(?))
+            """, (json.dumps(links),) * 3)}
+
+    def profile_sources(self, person_id):
+        with closing(self.connect()) as db:
+            return db.execute("""
+                SELECT provider, source_id, url FROM profiles WHERE person_id = ?
+                ORDER BY provider, source_id
+            """, (person_id,)).fetchall()
+
+    def merge_people(self, keep_id, duplicate_id):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                INSERT INTO merge_conflicts (person_id, source_person_id, source_profiles, section, field, value)
+                SELECT kept.person_id, other.person_id,
+                       (SELECT json_group_array(json_object('provider', provider, 'source_id', source_id))
+                        FROM profiles WHERE person_id = other.person_id),
+                       other.section, other.field, other.value
+                FROM selected_values AS other JOIN selected_values AS kept USING (section, field)
+                WHERE kept.person_id = ? AND other.person_id = ? AND kept.value != other.value
+            """, (keep_id, duplicate_id))
+            db.execute("UPDATE merge_conflicts SET person_id = ? WHERE person_id = ?",
+                       (keep_id, duplicate_id))
+            db.execute("""
+                INSERT INTO selected_values (person_id, section, field, value)
+                SELECT ?, section, field, value FROM selected_values WHERE person_id = ?
+                ON CONFLICT(person_id, section, field) DO NOTHING
+            """, (keep_id, duplicate_id))
+            db.execute("""
+                INSERT INTO person_links (person_id, url, kind, label)
+                SELECT ?, url, kind, label FROM person_links WHERE person_id = ?
+                ON CONFLICT(person_id, url) DO NOTHING
+            """, (keep_id, duplicate_id))
+            db.execute("""
+                INSERT INTO cast_credits (title_id, person_id, billing)
+                SELECT title_id, ?, billing FROM cast_credits WHERE person_id = ?
+                ON CONFLICT(title_id, person_id) DO UPDATE SET billing = MIN(billing, excluded.billing)
+            """, (keep_id, duplicate_id))
+            db.execute("UPDATE profiles SET person_id = ? WHERE person_id = ?", (keep_id, duplicate_id))
+            db.execute("DELETE FROM selected_values WHERE person_id = ?", (duplicate_id,))
+            db.execute("DELETE FROM person_links WHERE person_id = ?", (duplicate_id,))
+            db.execute("DELETE FROM cast_credits WHERE person_id = ?", (duplicate_id,))
+            db.execute("DELETE FROM people WHERE id = ?", (duplicate_id,))
+
     def saved_people(self):
         with closing(self.connect()) as db:
             return db.execute("""
@@ -161,21 +252,31 @@ class Library:
                 FROM latest_scans AS p JOIN scans AS s ON s.id = p.scan_id
                 WHERE p.person_id = ?
             """, (person_id,)).fetchone()
-            fields = {"identity": {}, "personal_details": {}, "facts": {}, "official_sites": {}}
+            identity = db.execute("SELECT name FROM display_names WHERE id = ?", (person_id,)).fetchone()
+            fields = {"identity": {"name": identity["name"]}, "personal_details": {},
+                      "facts": {}, "official_sites": {}}
+            # A principal cast record can have a linked source before its first biographical scan.
+            if scan is None:
+                source = db.execute("""
+                    SELECT source_id, url FROM profiles WHERE person_id = ? ORDER BY provider, source_id LIMIT 1
+                """, (person_id,)).fetchone()
+                scan_id, source_id, url, scanned = None, source["source_id"], source["url"], None
+            else:
+                scan_id, source_id, url, scanned = tuple(scan)
             for row in db.execute("""
                 SELECT section, field, value, 0 AS priority, rowid AS position FROM observations
                 WHERE scan_id = ?
                 UNION ALL
                 SELECT section, field, value, 1, rowid FROM selected_values WHERE person_id = ?
                 ORDER BY priority, position
-            """, (scan["id"], person_id)):
+            """, (scan_id, person_id)):
                 fields[row["section"]][row["field"]] = json.loads(row["value"])
             for row in db.execute("""
                 SELECT url, label FROM person_links WHERE person_id = ? ORDER BY url
             """, (person_id,)):
                 fields["official_sites"][row["url"]] = dict(row)
             return {
-                "id": scan["source_id"], "url": scan["url"], "scanned": scan["scanned_at"],
+                "id": source_id, "url": url, "scanned": scanned,
                 "name": fields["identity"]["name"], "facts": fields["facts"],
                 "personal_details": fields["personal_details"],
                 "official_sites": list(fields["official_sites"].values()),
@@ -213,13 +314,11 @@ class Library:
     def graph_snapshot(self):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
-            people = db.execute("""
-                SELECT n.id, n.name, GROUP_CONCAT(p.provider || '/' || p.source_id, ', ') AS sources
-                FROM display_names AS n JOIN profiles AS p ON p.person_id = n.id
-                GROUP BY n.id, n.name ORDER BY n.name COLLATE NOCASE, n.id
-            """).fetchall()
+            people = self._people_choices(db)
             titles = db.execute("SELECT * FROM titles ORDER BY name COLLATE NOCASE, source_id").fetchall()
-            edges = db.execute("SELECT person_id, title_id FROM cast_credits").fetchall()
+            edges = db.execute("""
+                SELECT person_id, title_id FROM cast_credits ORDER BY billing, person_id, title_id
+            """).fetchall()
             return people, titles, edges
 
     def person_id(self, provider, source_id):
