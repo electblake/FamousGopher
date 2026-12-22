@@ -670,7 +670,8 @@ class FamousGopherTests(unittest.TestCase):
             f"https://{BIRTHDAYS}/": '<form action="/people/example.html"><input id="main-search"></form>',
             f"https://{BIRTHDAYS}/people/example.html": """
                 <script type="application/ld+json">{"@graph":[{"@type":"Person",
-                "name":"Example","birthDate":"1980-01-01","sameAs":["https://instagram.com/example"]}]}</script>""",
+                "name":"Example","url":"https://www.famousbirthdays.com/people/example.html",
+                "birthDate":"1980-01-01","sameAs":["https://instagram.com/example"]}]}</script>""",
             f"https://{BABEPEDIA}/": '<form action="/babe/Example"><input placeholder="Search"></form>',
             f"https://{BABEPEDIA}/babe/Example": """
                 <h1 id="babename">Example</h1><span>Born:</span><span>1980</span>
@@ -694,3 +695,34 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(person["personal_details"], {"Country": "Canada"})
         self.assertEqual(self.window.history.count(), 3)
         self.assertEqual(len(self.window.library.saved_people()), 3)
+
+    def test_famous_birthdays_collects_bio_sections_and_retains_them_after_sparse_scan(self):
+        from famousgopher.providers import famous_birthdays
+
+        profile_url = "https://www.famousbirthdays.com/people/alex-example.html"
+        person = {"@type": "Person", "name": "Alex Example", "url": profile_url,
+                  "birthDate": "1980-01-01", "birthPlace": {"name": "Cork, Ireland"},
+                  "description": "Short profile", "jobTitle": "Actor"}
+        structured = '<script type="application/ld+json">' + json.dumps({"@graph": [person]}) + "</script>"
+        full = structured + """
+            <p><span>Birthplace</span><span>Cork, <a href="/birthplace/ireland.html">Ireland</a></span></p>
+            <h2>About</h2><p>Short profile</p><h2>Before fame</h2><p>Worked in a theatre.</p>
+            <h2>Trivia</h2><p>Performs in two languages.</p>
+        """
+        with browser_context(self.window.profiles.profile, headless=True) as context:
+            page = context.pages[0]
+            page.route("https://www.famousbirthdays.com/", lambda route: route.fulfill(
+                content_type="text/html", body='<form action="/people/alex-example.html"><input id="main-search"></form>'))
+            responses = iter((full, structured))
+            page.route(f"{profile_url}*", lambda route: route.fulfill(
+                content_type="text/html", body=next(responses)))
+            found = famous_birthdays(page, "Alex Example")
+            saved = self.window.save_scan(found)
+            self.assertEqual(profile_rows(self.window)["Birth country"], "Ireland")
+            self.assertEqual(profile_rows(self.window)["Birthplace"], "Cork, Ireland")
+            self.assertEqual(profile_rows(self.window)["Before fame"], "Worked in a theatre.")
+            self.assertNotIn("About", profile_rows(self.window))
+            sparse = famous_birthdays(page, "Alex Example")
+            self.assertNotIn("Trivia", sparse["personal_details"])
+            self.assertEqual(self.window.save_scan(sparse), saved)
+            self.assertEqual(profile_rows(self.window)["Trivia"], "Performs in two languages.")

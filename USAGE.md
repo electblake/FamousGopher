@@ -8,6 +8,8 @@ To add a source to a saved person, select that person in **People** and search. 
 
 IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
 
+Famous Birthdays publishes biography sections and birthplace information. The inspected profiles did not expose separately labeled appearance, measurements, anatomy, or career dates.
+
 Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
 
 ## Screen credits

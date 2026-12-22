@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlencode, urlsplit
 
+from PySide6.QtCore import QLocale
+
 from . import imdb
 
 BIRTHDAYS = "www.famousbirthdays.com"
@@ -12,8 +14,8 @@ FREEONES = "www.freeones.com"
 WAIT = 180_000
 
 
-def record(page, name, details, facts, links):
-    url = urlsplit(page.url)
+def record(profile_url, name, details, facts, links):
+    url = urlsplit(profile_url)
     host = url.hostname.removeprefix("www.")
     slug = url.path.rstrip("/").removesuffix("/bio").split("/")[-1].removesuffix(".html")
     return {
@@ -43,19 +45,40 @@ def famous_birthdays(page, name):
     search_form(page, BIRTHDAYS, "#main-search", name)
     page.wait_for_url(re.compile(r"https://www\.famousbirthdays\.com/people/[^/]+\.html"),
                       wait_until="domcontentloaded", timeout=WAIT)
+    return read_famous_birthdays(page)
+
+
+def read_famous_birthdays(page):
     script = page.locator('script[type="application/ld+json"]').first
     graph = json.loads(script.text_content())["@graph"]
     person = next(node for node in graph if node["@type"] == "Person")
     details = {}
     if "birthPlace" in person:
         details["Birthplace"] = person["birthPlace"]["name"]
+        territories = {
+            QLocale.territoryToString(locale.territory()).casefold()
+            for locale in QLocale.matchingLocales(QLocale.AnyLanguage, QLocale.AnyScript, QLocale.AnyTerritory)
+        }
+        birthplace = page.locator("p").filter(has=page.get_by_text("Birthplace", exact=True))
+        for label in birthplace.locator('a[href^="/birthplace/"]').all_inner_texts():
+            if label.strip().casefold() in territories:
+                details["Birth country"] = label.strip()
     facts = {key: person[key] for key in ("birthDate", "deathDate", "jobTitle", "description")
              if key in person}
+    for label in ("About", "Before fame", "Trivia", "Family life", "Associated with"):
+        heading = page.get_by_role("heading", name=label, exact=True)
+        paragraphs = heading.locator("xpath=following-sibling::*[1][self::p]").all_inner_texts()
+        biography = "\n".join(paragraph.strip() for paragraph in paragraphs if paragraph.strip())
+        if label == "About":
+            if biography and not facts.get("description"):
+                facts["description"] = biography
+        elif biography and biography != facts.get("description"):
+            details[label] = biography
     links = [link for field, urls in person.items() if field == "sameAs" for link in urls
              if urlsplit(link).hostname.removeprefix("www.") in {
                  "instagram.com", "tiktok.com", "youtube.com", "x.com", "twitter.com",
                  "facebook.com", "twitch.tv"}]
-    return record(page, person["name"], details, facts, links)
+    return record(person["url"], person["name"], details, facts, links)
 
 
 def babepedia(page, name):
@@ -75,7 +98,7 @@ def babepedia(page, name):
         return fields;
     }""")
     links = page.locator("#socialicons > a[href]").evaluate_all("as => as.map(a => a.href)")
-    return record(page, title, fields, {}, links)
+    return record(page.url, title, fields, {}, links)
 
 
 def freeones(page, name):
@@ -94,7 +117,7 @@ def freeones(page, name):
               "hairColor": "Hair color", "eyeColor": "Eye color"}
     details = {label: data[key] for key, label in labels.items() if key in data}
     links = page.locator("div.follow a[href]").evaluate_all("as => as.map(a => a.href)")
-    return record(page, data["name"], details, {}, links)
+    return record(page.url, data["name"], details, {}, links)
 
 
 PROVIDERS = {
