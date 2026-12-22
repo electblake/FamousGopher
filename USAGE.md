@@ -12,6 +12,12 @@ Famous Birthdays publishes biography sections and birthplace information. The in
 
 Search can also collect an English Wikipedia biography or a Wikidata person record. Wikipedia reads the article lead and published infobox fields. Wikidata keeps statement references and the date precision supplied by the source. Both leave unpublished profile fields unset.
 
+To use TMDB, set the Windows user environment variable `FAMOUSGOPHER_TMDB_TOKEN` to your [API Read Access Token](https://developer.themoviedb.org/docs/authentication-application), then launch FamousGopher in a session that has the updated environment and select **TMDB**. Search by name and choose the intended person. The app reads the biography, dates, birthplace, aliases, gender and department from the person record, sends its website and social accounts to link review, and adds movie and TV cast connections to Graph. Crew reports are saved with the scan.
+
+The documented person endpoints do not publish citizenship, ethnicity, skin, hair or eye color, height, weight, measurements, anatomy, tattoos, piercings or career start and end dates as structured fields.
+
+TMDB attribution is available from **About TMDB** in the provider row’s context menu. [TMDB logo by Travis Bell](https://commons.wikimedia.org/wiki/File:Tmdb.new.logo.svg), used unmodified under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
 Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
 
 ## Screen credits

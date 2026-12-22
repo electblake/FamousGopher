@@ -129,6 +129,14 @@ CREATE TABLE IF NOT EXISTS cast_credits (
     PRIMARY KEY (title_id, person_id)
 );
 CREATE INDEX IF NOT EXISTS credits_by_person ON cast_credits(person_id, title_id);
+CREATE TABLE IF NOT EXISTS screen_credit_reports (
+    scan_id INTEGER NOT NULL REFERENCES scans(id),
+    title_id TEXT NOT NULL REFERENCES titles(source_id),
+    role TEXT NOT NULL,
+    credit_id TEXT NOT NULL,
+    report TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS screen_credits_by_scan ON screen_credit_reports(scan_id);
 CREATE VIEW IF NOT EXISTS people_summary AS
     SELECT n.id, n.name,
            COALESCE(json_extract(v.value, '$'), json_extract(o.value, '$')) AS birth_date,
@@ -138,6 +146,15 @@ CREATE VIEW IF NOT EXISTS people_summary AS
     LEFT JOIN earliest_scans AS s ON s.person_id = n.id
     LEFT JOIN observations AS o ON o.scan_id = s.scan_id AND o.section = 'facts' AND o.field = 'birthDate'
     LEFT JOIN selected_values AS v ON v.person_id = n.id AND v.section = 'facts' AND v.field = 'birthDate';
+"""
+
+UPSERT_TITLE = """
+    INSERT INTO titles VALUES (?, ?, ?, ?)
+    ON CONFLICT(source_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, year = excluded.year
+"""
+UPSERT_CAST_CREDIT = """
+    INSERT INTO cast_credits VALUES (?, ?, ?)
+    ON CONFLICT(title_id, person_id) DO UPDATE SET billing = MIN(billing, excluded.billing)
 """
 
 
@@ -203,7 +220,27 @@ class Library:
                  json.dumps(entry["statement"], ensure_ascii=False))
                 for entry in person.get("source_statements", ())
             ))
+            credits = person.get("screen_credits", ())
+            db.executemany(UPSERT_TITLE, (entry["title"] for entry in credits))
+            db.executemany("INSERT INTO screen_credit_reports VALUES (?, ?, ?, ?, ?)", (
+                (scan_id, entry["title"][0], entry["role"], entry["report"]["credit_id"],
+                 json.dumps(entry["report"], ensure_ascii=False))
+                for entry in credits
+            ))
+            db.executemany(UPSERT_CAST_CREDIT, (
+                (entry["title"][0], person_id, index)
+                for index, entry in enumerate(credits) if entry["role"] == "cast"
+            ))
             return person_id
+
+    def screen_credits(self, person_id):
+        with closing(self.connect()) as db:
+            return db.execute("""
+                SELECT c.title_id, c.role, c.credit_id, c.report, s.provider, s.source_id, s.url, s.scanned_at
+                FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN screen_credit_reports AS c ON c.scan_id = s.id
+                WHERE p.person_id = ? ORDER BY s.id, c.rowid
+            """, (person_id,)).fetchall()
 
     def choose_value(self, person_id, section, field, value):
         with closing(self.connect()) as db, db:
@@ -446,11 +483,7 @@ class Library:
     def store_credits(self, titles, names, credits):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            db.executemany("""
-                INSERT INTO titles VALUES (?, ?, ?, ?)
-                ON CONFLICT(source_id) DO UPDATE SET
-                    name = excluded.name, kind = excluded.kind, year = excluded.year
-            """, titles)
+            db.executemany(UPSERT_TITLE, titles)
             person_ids = {
                 source_id: self._person_id(
                     db, IMDB, source_id, f"https://www.imdb.com/name/{source_id}/", name)
@@ -458,11 +491,8 @@ class Library:
             }
             db.executemany("DELETE FROM cast_credits WHERE title_id = ?",
                            ((source_id,) for source_id, *_ in titles))
-            db.executemany("""
-                INSERT INTO cast_credits VALUES (?, ?, ?)
-                ON CONFLICT(title_id, person_id) DO UPDATE SET billing = MIN(billing, excluded.billing)
-            """, ((title_id, person_ids[source_id], billing)
-                  for title_id, source_id, billing in credits))
+            db.executemany(UPSERT_CAST_CREDIT, ((title_id, person_ids[source_id], billing)
+                                               for title_id, source_id, billing in credits))
 
     def graph_people(self):
         with closing(self.connect()) as db:

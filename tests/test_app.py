@@ -690,7 +690,7 @@ class FamousGopherTests(unittest.TestCase):
     def test_directory_scans(self):
         from famousgopher.providers import BABEPEDIA, BIRTHDAYS, FREEONES, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 6)
+        self.assertEqual(self.window.sites.rowCount(), 7)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)
         for host in (BIRTHDAYS, BABEPEDIA, FREEONES):

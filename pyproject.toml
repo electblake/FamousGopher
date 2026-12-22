@@ -18,3 +18,4 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel.force-include]
 "assets/FamousGopher-icon.ico" = "assets/FamousGopher-icon.ico"
+"assets/TMDB-logo.svg" = "assets/TMDB-logo.svg"

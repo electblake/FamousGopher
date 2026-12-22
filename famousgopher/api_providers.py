@@ -1,16 +1,18 @@
-"""Wikipedia article profiles and Wikidata claims through Wikimedia's public APIs."""
+"""Person search and collection through provider APIs."""
 import json
+from os import environ
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from .browser import browser_context
 
 WIKIPEDIA = "en.wikipedia.org"
 WIKIDATA = "www.wikidata.org"
+TMDB = "www.themoviedb.org"
 AGENT = "FamousGopher (https://github.com/electblake/FamousGopher)"
 CLAIMS = {
     "P569": ("facts", "birthDate", "time"),
@@ -215,7 +217,78 @@ def wikidata_read(person_id):
                    statements=statements)
 
 
+def tmdb_request(path, **params):
+    request = Request(f"https://api.themoviedb.org/3/{path}?{urlencode(params)}", headers={
+        "User-Agent": AGENT,
+        "Accept": "application/json",
+        "Authorization": f"Bearer {environ['FAMOUSGOPHER_TMDB_TOKEN']}",
+    })
+    with urlopen(request, timeout=25) as response:
+        return json.load(response)
+
+
+def tmdb_find(name):
+    data = tmdb_request("search/person", query=name, include_adult="true", language="en-US")
+    results = []
+    for person in data["results"]:
+        names = [credit[{"movie": "title", "tv": "name"}[credit["media_type"]]]
+                 for credit in person["known_for"]]
+        description = ", ".join(filter(None, [person.get("known_for_department"), *names]))
+        results.append((str(person["id"]), person["name"], description))
+    return results
+
+
+def tmdb_read(person_id):
+    data = tmdb_request(f"person/{int(person_id)}", language="en-US",
+                        append_to_response="combined_credits,external_ids")
+    details = {label: data[key] for key, label in {
+        "place_of_birth": "Birthplace", "known_for_department": "Department",
+    }.items() if data.get(key)}
+    facts = {label: data[key] for key, label in {
+        "biography": "description", "birthday": "birthDate", "deathday": "deathDate",
+    }.items() if data.get(key)}
+    performer = {"alias_list": data["also_known_as"]} if data.get("also_known_as") else {}
+    statements = []
+    if gender := data.get("gender"):
+        performer["gender"] = {1: "Female", 2: "Male", 3: "Non-binary"}[gender]
+        statements.append({"section": "performer", "field": "gender", "value": performer["gender"],
+                           "statement": {"gender": gender}})
+    external = data["external_ids"]
+    identifiers = {host: external[key] for key, host in {
+        "imdb_id": "imdb.com", "wikidata_id": "wikidata.org",
+    }.items() if external.get(key)}
+    if data.get("imdb_id"):
+        identifiers["imdb.com"] = data["imdb_id"]
+    links = [data["homepage"]] if data.get("homepage") else []
+    links.extend(url.format(handle=quote(external[key], safe="")) for key, url in {
+        "facebook_id": "https://www.facebook.com/{handle}",
+        "instagram_id": "https://www.instagram.com/{handle}/",
+        "tiktok_id": "https://www.tiktok.com/@{handle}",
+        "twitter_id": "https://x.com/{handle}",
+        "youtube_id": "https://www.youtube.com/channel/{handle}",
+    }.items() if external.get(key))
+    record = profile(data["id"], f"https://{TMDB}/person/{data['id']}", data["name"],
+                     details=details, facts=facts, links=links, performer=performer,
+                     identifiers=identifiers, statements=statements)
+    credits = []
+    for role in ("cast", "crew"):
+        for entry in data["combined_credits"][role]:
+            media = entry["media_type"]
+            name_field, date_field, kind = {
+                "movie": ("title", "release_date", "movie"),
+                "tv": ("name", "first_air_date", "tvSeries"),
+            }[media]
+            date = entry.get(date_field)
+            credits.append({
+                "title": (f"tmdb:{media}:{entry['id']}", entry[name_field], kind, int(date[:4]) if date else None),
+                "role": role, "report": entry,
+            })
+    record["screen_credits"] = credits
+    return record
+
+
 API_PROVIDERS = {
     WIKIPEDIA: (wikipedia_find, wikipedia_read),
     WIKIDATA: (wikidata_find, wikidata_read),
+    TMDB: (tmdb_find, tmdb_read),
 }

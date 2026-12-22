@@ -8,14 +8,15 @@ import qt_themes
 from platformdirs import user_config_path, user_data_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup, QIcon
+from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDockWidget, QInputDialog, QLineEdit, QListWidget,
+    QApplication, QDialog, QDialogButtonBox, QDockWidget, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
     QTabWidget,
     QVBoxLayout, QWidget,
 )
 
-from .api_providers import API_PROVIDERS
+from .api_providers import API_PROVIDERS, TMDB
 from .graph import GraphPanel
 from .library import Library
 from .person_choice import PersonChoice, person_labels
@@ -133,7 +134,7 @@ class Window(QMainWindow):
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
         self.hosts = {}
         for index, site in enumerate(sources):
-            host = QTableWidgetItem(site.removeprefix("www."))
+            host = QTableWidgetItem("TMDB" if site == TMDB else site.removeprefix("www."))
             enabled = self.settings.value(f"enabled/{site}", False, type=bool)
             host.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
             host.setData(Qt.UserRole, site)
@@ -151,9 +152,26 @@ class Window(QMainWindow):
         if index >= 0:
             site = self.sites.item(index, 0).data(Qt.UserRole)
             menu = QMenu(self.sites)
-            chrome = menu.addAction("Open in Chrome")
-            if menu.exec(self.sites.viewport().mapToGlobal(point)) == chrome:
-                self.run_worker("open", str(self.profiles.profile), f"https://{site}/")
+            menu.addAction("Open in Chrome",
+                           lambda: self.run_worker("open", str(self.profiles.profile), f"https://{site}/"))
+            if site == TMDB:
+                menu.addAction("About TMDB", self.about_tmdb)
+            menu.exec(self.sites.viewport().mapToGlobal(point))
+
+    def about_tmdb(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("About TMDB")
+        layout = QVBoxLayout(dialog)
+        logo = QSvgWidget(str(APP_ICON.with_name("TMDB-logo.svg").resolve(strict=True)))
+        logo.setFixedSize(111, 80)
+        logo.setAccessibleName("The Movie Database")
+        layout.addWidget(logo, alignment=Qt.AlignHCenter)
+        layout.addWidget(QLabel("This product uses the TMDB API but is not endorsed or certified by TMDB."))
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+        dialog.deleteLater()
 
     def toggle_site(self, item):
         if item.column() == 0:
