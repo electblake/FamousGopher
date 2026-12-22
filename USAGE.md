@@ -6,7 +6,7 @@ Check providers, select a Chrome profile, enter one name and search. Sites run i
 
 To add a source to a saved person, select that person in **People** and search. For an unfamiliar source profile, choose a saved person in **Link scanned profile** or use **Create person**. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
 
-IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. The provider and profile ID identify a source. A repeat scan shows the latest profile and keeps earlier field observations. Links shown from scans are reported by the source.
+IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Links shown from scans are reported by the source.
 
 Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
 

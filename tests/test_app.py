@@ -20,6 +20,7 @@ from famousgopher.app import Window
 from famousgopher.browser import browser_context
 from famousgopher.imdb import scan, search_url
 from famousgopher.person_choice import PersonChoice
+from famousgopher.profile_review import ProfileReview
 
 PROFILE = "https://www.imdb.com/name/nm1234567/?ref_=fn_all_nme_1"
 HTML = """
@@ -112,6 +113,42 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(reopened.person_dock.toggleViewAction().text(), "Profile")
         self.assertEqual(reopened.people_dock.windowTitle(), "People")
 
+    def test_profile_review_selects_a_conflict_and_multiple_values(self):
+        window = self.window
+        person_id = self.save_test_person("nm9000001", "1980-01-01")
+        scan = {"id": "alex-example", "name": "Alex Example", "scanned": "2026-12-22",
+                "url": "https://example.org/people/alex-example", "personal_details": {},
+                "facts": {"birthDate": "1980-03-03", "jobTitle": ["Actor", "Writer"]}, "official_sites": []}
+        window.save_person(scan, person_id)
+        self.assertEqual(profile_rows(window)["Birth date"], "1980-01-01")
+        self.assertNotIn("Professions", profile_rows(window))
+        dialog = ProfileReview(window, window.library, person_id)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        labels = [dialog.fields.itemText(i) for i in range(dialog.fields.count())]
+        dialog.fields.setCurrentIndex(labels.index("Birth date (Conflict)"))
+        for index in range(dialog.candidates.count()):
+            if dialog.candidates.item(index).text().startswith("1980-03-03"):
+                dialog.candidates.setCurrentRow(index)
+                break
+        evidence = dialog.sources.item(0)
+        self.assertIn("example.org", evidence.text())
+        self.assertIn("2026-12-22", evidence.text())
+        QTest.mouseClick(dialog.apply, Qt.LeftButton)
+        self.assertEqual(window.library.person(person_id)["facts"]["birthDate"], "1980-03-03")
+        self.assertEqual(dialog.fields.currentText(), "Birth date (Conflict)")
+
+        labels = [dialog.fields.itemText(i) for i in range(dialog.fields.count())]
+        dialog.fields.setCurrentIndex(labels.index("Professions (New)"))
+        for index in range(dialog.candidates.count()):
+            dialog.candidates.item(index).setCheckState(Qt.Checked)
+        QTest.mouseClick(dialog.apply, Qt.LeftButton)
+        dialog.close()
+        window.save_person({**scan, "facts": {}})
+        self.assertEqual(set(profile_rows(window)["Professions"].splitlines()), {"Actor", "Writer"})
+        self.assertEqual(profile_rows(window)["Birth date"], "1980-03-03")
+        self.assertNotIn("example.org", profile_text(window))
+
     def test_provider_dock_controls_search(self):
         window = self.window
         self.assertTrue(window.providers_dock.isVisible())
@@ -160,6 +197,7 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(window.shown_person, first)
         self.assertIn("1980-01-01", profile_text(window))
 
+        window.library.choose_value(first, "facts", "birthDate", "1980-03-03")
         self.save_test_person("nm9000001", "1980-03-03")
         self.assertEqual(history.currentRow(), 0)
         self.assertEqual(history.currentItem().data(Qt.UserRole), first)

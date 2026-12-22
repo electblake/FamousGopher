@@ -70,6 +70,32 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM scans").fetchone()[0], 2)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
+    def test_evidence_coalesces_equivalent_values_and_preserves_decisions(self):
+        first = self.scan()
+        person_id = self.library.save_person(first)
+        second = {**first, "id": "example-profile", "url": "https://example.org/person/example-profile",
+                  "facts": {"birthDate": "May 25, 1976"}, "personal_details": {"Height": "175 cm"}}
+        self.library.save_person(second, person_id)
+        # Use a distinct source report with the same units as the original scan.
+        self.library.save_person({**second, "personal_details": {"Height": "172 cm"}})
+        self.library.save_person({**first, "facts": {"birthDate": "1976-05-26"}})
+        self.library.save_person({**second, "facts": {"birthDate": "1976"}})
+        self.library.save_person({**second, "facts": {}})
+
+        dates = self.library.profile_evidence(person_id)[("facts", "birthDate")]
+        same_day = dates['"1976-05-25"']["sources"]
+        self.assertEqual({row["value"] for row in same_day}, {"1976-05-25", "May 25, 1976"})
+        self.assertEqual(set(dates), {'"1976-05-25"', '"1976-05-26"', '"1976"'})
+        heights = self.library.profile_evidence(person_id)[("personal_details", "Height")]
+        self.assertEqual({row["value"] for row in heights['"172 cm"']["sources"]}, {"1.72 m", "172 cm"})
+        self.assertEqual(self.library.person(person_id)["facts"]["birthDate"], "1976-05-25")
+
+        self.library.choose_value(person_id, "facts", "birthDate", "1976-05-26")
+        self.library.save_person(second)
+        reopened = Library(self.root)
+        self.assertEqual(reopened.person(person_id)["facts"]["birthDate"], "1976-05-26")
+        self.assertEqual(set(reopened.profile_evidence(person_id)[("facts", "birthDate")]), set(dates))
+
     def test_import_traverses_shared_credits_without_combining_same_names_or_titles(self):
         self.write_dataset("title.basics", [
             ("tconst", "titleType", "primaryTitle", "originalTitle", "isAdult",

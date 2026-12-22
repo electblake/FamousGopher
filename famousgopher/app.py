@@ -19,6 +19,7 @@ from .graph import GraphPanel
 from .library import Library
 from .person_choice import PersonChoice, person_labels
 from .profile_properties import ProfileProperties
+from .profile_review import ProfileReview
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
 
@@ -84,6 +85,8 @@ class Window(QMainWindow):
         person_layout = QVBoxLayout(person_panel)
         person_layout.setContentsMargins(0, 0, 0, 0)
         person_layout.addWidget(self.details)
+        self.review_button = button("Review values…", self.review_selected)
+        person_layout.addWidget(self.review_button)
         self.merge_button = button("Merge duplicate…", self.merge_selected)
         person_layout.addWidget(self.merge_button)
         self.person_dock = self.dock("Profile", "person", person_panel, Qt.RightDockWidgetArea)
@@ -265,10 +268,12 @@ class Window(QMainWindow):
         self.select_history(person_id)
         if person_id is None:
             self.details.set_person(None)
+            self.review_button.hide()
             self.merge_button.hide()
             return
         person = self.library.person(person_id)
         self.details.set_person(person)
+        self.review_button.setVisible(person["scanned"] is not None)
         self.merge_button.setVisible(self.library.has_other_person(person_id))
         return person
 
@@ -323,6 +328,16 @@ class Window(QMainWindow):
                 self.graph.refresh(focus)
             self.show_person(keep)
         dialog.deleteLater()
+
+    def review_selected(self):
+        person_id = self.shown_person
+        dialog = ProfileReview(self, self.library, person_id)
+        dialog.exec()
+        dialog.deleteLater()
+        self.populate_history()
+        if self.workspace.currentWidget() is self.graph:
+            self.graph.refresh()
+        self.show_person(person_id)
 
     def save_scan(self, person):
         linked = self.library.linked_person(person)
@@ -381,8 +396,12 @@ class Window(QMainWindow):
         self.statusBar().hide()
         if self.action == "scan" and code == 0:
             self.scan_target = self.save_scan(json.loads(bytes(self.process.readAllStandardOutput())))
-            if self.scan_target is not None and self.pending:
-                self.scan_next()
+            if self.scan_target is not None:
+                if self.workspace.currentWidget() is not self.graph:
+                    self.search_person = self.scan_target
+                    self.show_person(self.scan_target)
+                if self.pending:
+                    self.scan_next()
 
     def closeEvent(self, event):
         if self.graph.extraction.is_busy():

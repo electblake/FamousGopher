@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import closing
 from urllib.parse import urlsplit
 
+from .evidence import field_values, mapped_property, normalized
+
 
 FILENAME = "library.sqlite3"
 IMDB = "imdb.com"
@@ -39,6 +41,14 @@ CREATE TABLE IF NOT EXISTS observations (
     value TEXT NOT NULL,
     PRIMARY KEY (scan_id, section, field)
 );
+CREATE TABLE IF NOT EXISTS normalized_observations (
+    scan_id INTEGER NOT NULL,
+    section TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (scan_id, section, field),
+    FOREIGN KEY (scan_id, section, field) REFERENCES observations(scan_id, section, field)
+);
 CREATE TABLE IF NOT EXISTS selected_values (
     person_id INTEGER NOT NULL REFERENCES people(id),
     section TEXT NOT NULL,
@@ -66,10 +76,14 @@ CREATE VIEW IF NOT EXISTS latest_scans AS
     SELECT p.person_id, MAX(s.id) AS scan_id
     FROM scans AS s JOIN profiles AS p USING (provider, source_id)
     GROUP BY p.person_id;
+CREATE VIEW IF NOT EXISTS earliest_scans AS
+    SELECT p.person_id, MIN(s.id) AS scan_id
+    FROM scans AS s JOIN profiles AS p USING (provider, source_id)
+    GROUP BY p.person_id;
 CREATE VIEW IF NOT EXISTS display_names AS
     SELECT p.id, COALESCE(json_extract(v.value, '$'), json_extract(o.value, '$'), p.name) AS name
     FROM people AS p
-    LEFT JOIN latest_scans AS s ON s.person_id = p.id
+    LEFT JOIN earliest_scans AS s ON s.person_id = p.id
     LEFT JOIN observations AS o
         ON o.scan_id = s.scan_id AND o.section = 'identity' AND o.field = 'name'
     LEFT JOIN selected_values AS v
@@ -107,7 +121,7 @@ CREATE VIEW IF NOT EXISTS people_summary AS
            (SELECT t.name FROM cast_credits AS c JOIN titles AS t ON t.source_id = c.title_id
             WHERE c.person_id = n.id ORDER BY c.billing, t.name, t.source_id LIMIT 1) AS credit
     FROM display_names AS n
-    LEFT JOIN latest_scans AS s ON s.person_id = n.id
+    LEFT JOIN earliest_scans AS s ON s.person_id = n.id
     LEFT JOIN observations AS o ON o.scan_id = s.scan_id AND o.section = 'facts' AND o.field = 'birthDate'
     LEFT JOIN selected_values AS v ON v.person_id = n.id AND v.section = 'facts' AND v.field = 'birthDate';
 """
@@ -162,7 +176,49 @@ class Library:
                 for section, values in fields.items()
                 for field, value in values.items()
             ))
+            db.executemany("INSERT INTO normalized_observations VALUES (?, ?, ?, ?)", (
+                (scan_id, section, field, json.dumps(normalized(field, value), ensure_ascii=False, sort_keys=True))
+                for section, values in fields.items() if section != "official_sites"
+                for field, value in values.items()
+            ))
             return person_id
+
+    def choose_value(self, person_id, section, field, value):
+        with closing(self.connect()) as db, db:
+            db.execute("""
+                INSERT INTO selected_values VALUES (?, ?, ?, ?)
+                ON CONFLICT(person_id, section, field) DO UPDATE SET value = excluded.value
+            """, (person_id, section, field, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+
+    def profile_evidence(self, person_id):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            observations = db.execute("""
+                SELECT o.section AS section, o.field AS field, o.value, n.value AS normalized,
+                       s.provider, s.source_id AS source_id, s.url, s.scanned_at AS scanned_at,
+                       NULL AS source_profiles
+                FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id
+                JOIN normalized_observations AS n USING (scan_id, section, field)
+                WHERE p.person_id = ? AND o.section != 'official_sites'
+                UNION ALL
+                SELECT section, field, value, NULL, NULL, NULL, NULL, NULL, source_profiles
+                FROM merge_conflicts WHERE person_id = ?
+                ORDER BY scanned_at DESC, field, source_id
+            """, (person_id, person_id)).fetchall()
+        evidence = {}
+        for row in observations:
+            raw = json.loads(row["value"])
+            field = row["field"]
+            norm = normalized(field, raw) if row["source_profiles"] is not None else json.loads(row["normalized"])
+            key = mapped_property(row["section"], field, norm)
+            for value, comparable in zip(field_values(key[1], raw), field_values(key[1], norm), strict=True):
+                if value is None or value == "":
+                    continue
+                group = evidence.setdefault(key, {})
+                candidate = group.setdefault(json.dumps(comparable, sort_keys=True), {"value": value, "sources": []})
+                candidate["sources"].append({**dict(row), "value": value})
+        return evidence
 
     def linked_person(self, person):
         provider = urlsplit(person["url"]).hostname.removeprefix("www.")
@@ -209,6 +265,13 @@ class Library:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""
+                INSERT INTO selected_values (person_id, section, field, value)
+                SELECT ?, o.section, o.field, o.value
+                FROM earliest_scans AS s JOIN observations AS o ON o.scan_id = s.scan_id
+                WHERE s.person_id = ? AND o.section != 'official_sites'
+                ON CONFLICT(person_id, section, field) DO NOTHING
+            """, (keep_id, keep_id))
+            db.execute("""
                 INSERT INTO merge_conflicts (person_id, source_person_id, source_profiles, section, field, value)
                 SELECT kept.person_id, other.person_id,
                        (SELECT json_group_array(json_object('provider', provider, 'source_id', source_id))
@@ -251,7 +314,7 @@ class Library:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
             scan = db.execute("""
-                SELECT s.id, s.source_id, s.url, s.scanned_at
+                SELECT s.source_id, s.url, s.scanned_at
                 FROM latest_scans AS p JOIN scans AS s ON s.id = p.scan_id
                 WHERE p.person_id = ?
             """, (person_id,)).fetchone()
@@ -263,16 +326,22 @@ class Library:
                 source = db.execute("""
                     SELECT source_id, url FROM profiles WHERE person_id = ? ORDER BY provider, source_id LIMIT 1
                 """, (person_id,)).fetchone()
-                scan_id, source_id, url, scanned = None, source["source_id"], source["url"], None
+                source_id, url, scanned = source["source_id"], source["url"], None
             else:
-                scan_id, source_id, url, scanned = tuple(scan)
+                source_id, url, scanned = tuple(scan)
             for row in db.execute("""
-                SELECT section, field, value, 0 AS priority, rowid AS position FROM observations
-                WHERE scan_id = ?
+                SELECT o.section, o.field, o.value, 0 AS priority, o.rowid AS position
+                FROM earliest_scans AS earliest JOIN observations AS o ON o.scan_id = earliest.scan_id
+                WHERE earliest.person_id = ? AND o.section != 'official_sites'
+                UNION ALL
+                SELECT o.section, o.field, o.value, 0, o.rowid
+                FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id
+                WHERE p.person_id = ? AND o.section = 'official_sites'
                 UNION ALL
                 SELECT section, field, value, 1, rowid FROM selected_values WHERE person_id = ?
                 ORDER BY priority, position
-            """, (scan_id, person_id)):
+            """, (person_id, person_id, person_id)):
                 fields[row["section"]][row["field"]] = json.loads(row["value"])
             for row in db.execute("""
                 SELECT url, label FROM person_links WHERE person_id = ? ORDER BY url
