@@ -1,11 +1,13 @@
 import json
 import sys
+from ctypes import c_wchar_p, oledll
 from datetime import date
+from pathlib import Path
 
 import qt_themes
 from platformdirs import user_config_path, user_data_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
-from PySide6.QtGui import QActionGroup
+from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDockWidget, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
@@ -20,6 +22,9 @@ from .profile_properties import ProfileProperties
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
 
+APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "FamousGopher-icon.ico"
+
+
 class Window(QMainWindow):
     def __init__(self, root, settings):
         super().__init__()
@@ -30,6 +35,9 @@ class Window(QMainWindow):
         self.shown_person = None
         self.scan_target = None
         self.setWindowTitle("FamousGopher")
+        icon = QIcon(str(APP_ICON.resolve(strict=True)))
+        QApplication.instance().setWindowIcon(icon)
+        self.setWindowIcon(icon)
         self.resize(1180, 640)
         self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
@@ -394,6 +402,9 @@ class Window(QMainWindow):
 
 
 def main():
+    set_app_id = oledll.shell32.SetCurrentProcessExplicitAppUserModelID
+    set_app_id.argtypes = [c_wchar_p]
+    set_app_id("FamousGopher.Desktop")
     app = QApplication(sys.argv)
     root = user_data_path("FamousGopher", appauthor=False, ensure_exists=True)
     config = user_config_path("FamousGopher", appauthor=False, ensure_exists=True)

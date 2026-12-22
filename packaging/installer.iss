@@ -1,6 +1,7 @@
 #define FamousGopherName "FamousGopher"
 #define FamousGopherId "FamousGopher.Desktop"
 #define MyStageDir "..\build\installer"
+#define MyIcon "FamousGopher-icon.ico"
 
 [Setup]
 AppId={#FamousGopherId}
@@ -21,20 +22,23 @@ WizardStyle=modern
 CloseApplications=yes
 SetupLogging=yes
 ArchiveExtraction=full
+SetupIconFile=..\assets\{#MyIcon}
+UninstallDisplayIcon={app}\{#MyIcon}
 
 [Files]
 Source: "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"; DestDir: "{app}\runtime"; DestName: "python.zip"; ExternalSize: 39200793; Hash: "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyStageDir}\bootstrap.pyz"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\app-wheel.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\{#MyIcon}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\{#MyWheelName}"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: RunBootstrap('install')
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Icons]
-Name: "{autoprograms}\{#FamousGopherName}"; Filename: "{app}\runtime\tools\pythonw.exe"; Parameters: "-I ""{app}\bootstrap.pyz"" run"; WorkingDir: "{app}"; Check: BootstrapSucceeded
-Name: "{autodesktop}\{#FamousGopherName}"; Filename: "{app}\runtime\tools\pythonw.exe"; Parameters: "-I ""{app}\bootstrap.pyz"" run"; WorkingDir: "{app}"; Check: BootstrapSucceeded; Tasks: desktopicon
+Name: "{autoprograms}\{#FamousGopherName}"; Filename: "{app}\runtime\tools\pythonw.exe"; Parameters: "-I ""{app}\bootstrap.pyz"" run"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyIcon}"; AppUserModelID: "{#FamousGopherId}"; Check: BootstrapSucceeded
+Name: "{autodesktop}\{#FamousGopherName}"; Filename: "{app}\runtime\tools\pythonw.exe"; Parameters: "-I ""{app}\bootstrap.pyz"" run"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyIcon}"; AppUserModelID: "{#FamousGopherId}"; Check: BootstrapSucceeded; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\runtime\tools\pythonw.exe"; Parameters: "-I ""{app}\bootstrap.pyz"" run"; Description: "{cm:LaunchProgram,{#FamousGopherName}}"; Flags: nowait postinstall skipifsilent; Check: BootstrapSucceeded

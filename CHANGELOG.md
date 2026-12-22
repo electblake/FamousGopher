@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Used the FamousGopher icon for the app, Windows installer, and shortcuts.
+- Replaced the README with the icon, wordmark, and app description. Moved usage instructions to a separate guide.
+
 ## [0.7.0] - 2026-12-22
 
 ### Changed
