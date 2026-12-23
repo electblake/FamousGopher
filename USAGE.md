@@ -1,12 +1,24 @@
 # Famous Gopher
 
-Run `uv run famousgopher` from the project folder on Windows with Google Chrome installed. The mise tasks are `mise run setup`, `mise run start` and `mise run test`.
+Run `uv run famousgopher` from the project folder. Provider scans use Google Chrome. The mise tasks are `mise run setup`, `mise run start` and `mise run test`.
+
+Run `uv run famousgopher --no-profile` for a demo or test run with default settings and an empty temporary library. Settings stay in memory. The temporary library and browser profiles are removed on exit.
+
+FamousGopher uses the platform's per-user configuration directory for `settings.ini` and its per-user data directory for `library.sqlite3` and the default `profiles` folder.
+
+| Platform | Configuration | Data |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\FamousGopher` | `%LOCALAPPDATA%\FamousGopher` |
+| macOS | `~/Library/Application Support/FamousGopher` | `~/Library/Application Support/FamousGopher` |
+| Linux | `$XDG_CONFIG_HOME/FamousGopher` (default `~/.config/FamousGopher`) | `$XDG_DATA_HOME/FamousGopher` (default `~/.local/share/FamousGopher`) |
+
+Open **Help → Check for updates…** to check GitHub for a release. When a newer Windows x64 installer is available, use **Download update**, then **Quit and install** after the download is verified.
 
 Check providers, select a Chrome profile, enter one name and search. Sites run in table order. Complete verification and choose the person in the same tab when prompted. The site may open an exact match directly. A failed scan stops the sequence.
 
 To add a source to a saved person, select that person in **People** and search. For an unfamiliar source profile, choose a saved person in **Link scanned profile** or use **Create person**. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
 
-IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
+IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
 
 IMDb reads the selected name page, its Personal details, and its Biography page. It keeps the published name disambiguation, aliases and nicknames, birth name, dates and places of birth or death, height with its original units, professions, biographies, and official links. The audited public sections expose no structured fields for standalone country or citizenship, gender, ethnicity, skin, hair or eye color, tattoos, piercings, weight, body measurements, anatomy, or career start and end dates. The scanner does not infer those properties from ancestry, photographs, or narrative text.
 
@@ -40,7 +52,7 @@ Information courtesy of IMDb (https://www.imdb.com). Used with permission.
 
 ## Library backup
 
-Run the following command to save a consistent copy of the database to `FamousGopher-backup.sqlite3` in the current directory. To restore into a fresh app data directory, close FamousGopher and copy the backup to `%LOCALAPPDATA%\FamousGopher\library.sqlite3` before launching the app.
+Run the following command to save a consistent copy of the database to `FamousGopher-backup.sqlite3` in the current directory. To restore into a fresh app data directory, close FamousGopher and copy the backup into that directory as `library.sqlite3` before launching the app.
 
 ```powershell
 uv run python -m famousgopher.data backup .\FamousGopher-backup.sqlite3

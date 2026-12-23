@@ -2,10 +2,9 @@
 import argparse
 from pathlib import Path
 
-from platformdirs import user_data_path
-
 from .imdb_credits import import_credits
 from .library import Library
+from .paths import directories
 
 
 def main():
@@ -18,8 +17,7 @@ def main():
     backup.add_argument("destination", type=Path)
     args = parser.parse_args()
 
-    root = user_data_path("FamousGopher", appauthor=False, ensure_exists=True)
-    library = Library(root)
+    library = Library(directories.user_data_path)
     if args.command == "backup":
         library.backup(args.destination)
     else:

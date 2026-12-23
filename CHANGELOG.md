@@ -10,10 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Expanded IMDb scans to collect full biographies, aliases, birth names, and published birth and death locations.
+- Added a Help menu to check for updates, download verified Windows installers, and quit to install them.
+- Added `--no-profile` for isolated runs with default settings and a temporary library.
 
 ### Changed
 
 - Moved biographies below the other profile properties so long biographies leave the key details visible.
+
+### Fixed
+
+- Fixed startup on macOS and Linux so the app can use the platform's per-user configuration and data directories.
 
 ## [0.14.0] - 2026-12-22
 

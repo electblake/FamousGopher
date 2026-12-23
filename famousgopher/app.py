@@ -1,11 +1,11 @@
+import argparse
 import json
 import sys
-from ctypes import c_wchar_p, oledll
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import qt_themes
-from platformdirs import user_config_path, user_data_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtSvgWidgets import QSvgWidget
@@ -19,14 +19,32 @@ from PySide6.QtWidgets import (
 from .api_providers import API_PROVIDERS, TMDB
 from .graph import GraphPanel
 from .library import Library
+from .paths import directories
 from .person_choice import PersonChoice, person_labels
 from .person_links import PersonLinks
 from .profile_properties import ProfileProperties
 from .profile_review import ProfileReview
 from .profiles import BrowserProfiles, button, row
 from .providers import PROVIDERS
+from .update_dialog import UpdateDialog
+from .updates import install_after_exit
 
 APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "FamousGopher-icon.ico"
+
+
+class SessionSettings:
+    def __init__(self):
+        self.values = {}
+
+    def contains(self, key):
+        return key in self.values
+
+    def value(self, key, default=None, *, type=None):
+        value = self.values.get(key, default)
+        return type(value) if type is not None else value
+
+    def setValue(self, key, value):
+        self.values[key] = value
 
 
 class Window(QMainWindow):
@@ -38,6 +56,7 @@ class Window(QMainWindow):
         self.search_person = None
         self.shown_person = None
         self.scan_target = None
+        self.update_installer = None
         self.setWindowTitle("FamousGopher")
         icon = QIcon(str(APP_ICON.resolve(strict=True)))
         QApplication.instance().setWindowIcon(icon)
@@ -45,6 +64,8 @@ class Window(QMainWindow):
         self.resize(1180, 640)
         self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
+        help_menu = self.menuBar().addMenu("&Help")
+        self.update_action = help_menu.addAction("Check for updates…", self.show_updates)
         self.workspace = QTabWidget()
         self.setCentralWidget(self.workspace)
         search = QWidget()
@@ -108,6 +129,7 @@ class Window(QMainWindow):
         self.process.readyReadStandardError.connect(self.show_stderr)
         self.process.finished.connect(self.finished)
         self.process.stateChanged.connect(self.refresh_controls)
+        self.graph.extraction.process.stateChanged.connect(self.refresh_controls)
         self.populate_history()
         self.clear()
         self.refresh_controls()
@@ -410,10 +432,18 @@ class Window(QMainWindow):
 
     def refresh_controls(self):
         idle = self.process.state() == QProcess.NotRunning
+        self.update_action.setEnabled(idle and not self.graph.extraction.is_busy())
         self.profiles.setEnabled(idle)
         self.sites.setEnabled(idle)
         self.visit.setEnabled(idle and bool(self.selected_sites())
                               and bool(self.query.text().strip()))
+
+    def show_updates(self):
+        dialog = UpdateDialog(self)
+        dialog.check()
+        if dialog.exec() == QDialog.Accepted and self.close():
+            self.update_installer = dialog.installer
+        dialog.deleteLater()
 
     def start_scan(self):
         self.pending = self.selected_sites()
@@ -498,16 +528,32 @@ class Window(QMainWindow):
         super().closeEvent(event)
 
 
-def main():
-    set_app_id = oledll.shell32.SetCurrentProcessExplicitAppUserModelID
-    set_app_id.argtypes = [c_wchar_p]
-    set_app_id("FamousGopher.Desktop")
-    app = QApplication(sys.argv)
-    root = user_data_path("FamousGopher", appauthor=False, ensure_exists=True)
-    config = user_config_path("FamousGopher", appauthor=False, ensure_exists=True)
-    window = Window(root, QSettings(str(config / "settings.ini"), QSettings.IniFormat))
+def run_window(app, root, settings):
+    window = Window(root, settings)
     window.show()
-    sys.exit(app.exec())
+    return app.exec(), window.update_installer
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--no-profile", action="store_true")
+    options, qt_args = parser.parse_known_args()
+    if sys.platform == "win32":
+        from ctypes import c_wchar_p, oledll
+
+        set_app_id = oledll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_app_id.argtypes = [c_wchar_p]
+        set_app_id("FamousGopher.Desktop")
+    app = QApplication([sys.argv[0], *qt_args])
+    if options.no_profile:
+        with TemporaryDirectory(prefix="FamousGopher-") as folder:
+            exit_code, installer = run_window(app, Path(folder), SessionSettings())
+    else:
+        settings = QSettings(str(directories.user_config_path / "settings.ini"), QSettings.IniFormat)
+        exit_code, installer = run_window(app, directories.user_data_path, settings)
+    if installer is not None:
+        install_after_exit(installer)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

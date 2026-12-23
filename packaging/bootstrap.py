@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,11 @@ def install():
 
 
 def run():
-    subprocess.run([str(environment / "Scripts/pythonw.exe"), "-I", "-m", "famousgopher.app", *sys.argv[2:]], check=True)
+    subprocess.run(
+        [str(environment / "Scripts/pythonw.exe"), "-I", "-m", "famousgopher.app", *sys.argv[2:]],
+        env={**os.environ, "FAMOUSGOPHER_LAUNCHER_PID": str(os.getpid())},
+        check=True,
+    )
 
 
 def uninstall():

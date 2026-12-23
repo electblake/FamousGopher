@@ -6,6 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from famousgopher.data import main
@@ -48,7 +49,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.library.save_person(later), person_id)
 
         backup = self.root / "backup.sqlite3"
-        with patch("famousgopher.data.user_data_path", return_value=self.root), patch(
+        with patch("famousgopher.data.directories", SimpleNamespace(user_data_path=self.root)), patch(
                 "sys.argv", ["famousgopher.data", "backup", str(backup)]):
             main()
         fresh = self.root / "fresh"
@@ -159,6 +160,6 @@ class LibraryTests(unittest.TestCase):
                 file.write("\t".join(map(str, row)) + "\n")
 
     def run_import(self, *ids):
-        with patch("famousgopher.data.user_data_path", return_value=self.root), patch(
+        with patch("famousgopher.data.directories", SimpleNamespace(user_data_path=self.root)), patch(
                 "sys.argv", ["famousgopher.data", "import-credits", str(self.root), *ids]):
             main()
