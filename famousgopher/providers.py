@@ -10,6 +10,7 @@ from . import imdb
 
 BIRTHDAYS = "www.famousbirthdays.com"
 BABEPEDIA = "www.babepedia.com"
+MODELS = "models.com"
 WAIT = 180_000
 UNPUBLISHED = {"", "-", "n/a", "unknown", "not specified"}
 AUGMENTATION = {"real/natural": False, "fake/enhanced": True}
@@ -154,8 +155,87 @@ def read_babepedia(page):
     return person
 
 
+def models(page, name):
+    page.goto(f"https://{MODELS}/", wait_until="domcontentloaded")
+    page.locator('input[name="keywords"]:visible').fill(name, timeout=WAIT)
+    page.wait_for_url(re.compile(r"https://models\.com/models/[^/?#]+/?(?:[?#].*)?$"),
+                      wait_until="domcontentloaded", timeout=WAIT)
+    return read_models(page)
+
+
+def read_models(page):
+    name = page.locator("#nameBox h3").inner_text().strip()
+    url = page.locator('meta[property="og:url"]').get_attribute("content")
+    details = {}
+    performer = {}
+    facts = {}
+    statements = []
+    for detail in page.locator("#biodata > div").all_inner_texts():
+        label, separator, value = detail.strip().partition(":")
+        if separator and label == "Nationality" and value.strip():
+            details[label] = value.strip()
+
+    roles = page.locator("#bio > h5").all_inner_texts()
+    if roles:
+        facts["jobTitle"] = list(dict.fromkeys(role.strip() for role in roles if role.strip()))
+    biographies = page.locator("#biotxt > .mdcdbmore").all_text_contents()
+    if biographies:
+        facts["description"] = "\n\n".join(text.strip() for text in biographies if text.strip())
+
+    agencies = page.locator("#p-credits li").evaluate_all("""rows => rows.flatMap(row => {
+        const agency = row.querySelector('a[href^="/agency/"], a[href^="https://models.com/agency/"]');
+        if (!agency) return [];
+        const location = Array.from(row.childNodes)
+            .filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent.trim()).filter(Boolean).join(' ');
+        return [{name: agency.textContent.trim(), location}];
+    })""")
+    if agencies:
+        details["Agencies"] = list(dict.fromkeys(agency["name"] for agency in agencies))
+        statements.extend(field_report("personal_details", "Agencies", agency["name"], agency)
+                          for agency in agencies)
+
+    observations = {}
+    tables = page.locator("#cmtable, #inchtable").evaluate_all("""tables => tables.map(table => ({
+        metric: table.id === 'cmtable',
+        headers: Array.from(table.querySelectorAll('thead th'), cell => cell.textContent.trim()),
+        values: Array.from(table.querySelectorAll('tbody tr:first-child td'), cell => cell.textContent.trim())
+    }))""")
+    for table in sorted(tables, key=lambda table: not table["metric"]):
+        for label, raw in zip(table["headers"], table["values"], strict=True):
+            if raw.casefold() in UNPUBLISHED:
+                continue
+            field, _, unit = label.partition(" (")
+            observations.setdefault(field, []).append({"label": label, "unit": unit.removesuffix(")"), "value": raw})
+
+    for field, (section, key) in {
+        "Hair": ("performer", "hair_color"), "Eyes": ("performer", "eye_color"),
+        "Height": ("performer", "height_cm"), "Bust": ("personal_details", "Bust"),
+        "Waist": ("personal_details", "Waist"), "Hips": ("personal_details", "Hips"),
+        "Shoe": ("personal_details", "Shoe size"),
+    }.items():
+        if field not in observations:
+            continue
+        reports = observations[field]
+        unit, value = reports[0]["unit"], reports[0]["value"]
+        if field == "Shoe" and unit:
+            value = f"{value} {unit.upper()}"
+        elif unit == "cm" or unit == "in" and not value.endswith(('"', "″")):
+            value = f"{value} {unit}"
+        target = performer if section == "performer" else details
+        target[key] = value
+        statements.append(field_report(section, key, value, reports))
+
+    links = page.locator("#socialLinks a[href]").evaluate_all("as => as.map(a => a.href)")
+    person = record(url, name, details, facts, links)
+    person["performer"] = performer
+    person["source_statements"] = statements
+    return person
+
+
 PROVIDERS = {
     "www.imdb.com": imdb.scan,
     BIRTHDAYS: famous_birthdays,
     BABEPEDIA: babepedia,
+    MODELS: models,
 }

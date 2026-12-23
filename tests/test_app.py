@@ -728,16 +728,17 @@ class FamousGopherTests(unittest.TestCase):
         self.assertTrue(reopened.visit.isEnabled())
 
     def test_directory_scans(self):
-        from famousgopher.providers import BABEPEDIA, BIRTHDAYS, PROVIDERS
+        from famousgopher.providers import BABEPEDIA, BIRTHDAYS, MODELS, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 6)
+        self.assertEqual(self.window.sites.rowCount(), 7)
         self.assertNotIn("www.freeones.com", self.window.hosts)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)
-        for host in (BIRTHDAYS, BABEPEDIA):
+        for host in (BIRTHDAYS, BABEPEDIA, MODELS):
             self.window.hosts[host].setCheckState(Qt.Checked)
-        self.assertEqual(self.window.selected_sites(), [BIRTHDAYS, BABEPEDIA])
+        self.assertEqual(self.window.selected_sites(), [BIRTHDAYS, BABEPEDIA, MODELS])
         profile_url = f"https://{BABEPEDIA}/babe/Example"
+        models_url = f"https://{MODELS}/models/example"
         pages = {
             f"https://{BIRTHDAYS}/": '<form action="/people/example.html"><input id="main-search"></form>',
             f"https://{BIRTHDAYS}/people/example.html": """
@@ -761,6 +762,21 @@ class FamousGopherTests(unittest.TestCase):
                 <div class="info-item"><span class="label">Skin color:</span><span class="value">Unknown</span></div>
                 <div id="socialicons"><a href="https://instagram.com/example">Instagram</a>
                 <a href="https://www.imdb.com/name/nm1234567/">IMDb</a></div>""",
+            f"https://{MODELS}/": """
+                <input name="keywords" oninput="setTimeout(() => document.getElementById('match').click(), 20)">
+                <a href="/models/another-example">Example</a>
+                <a id="match" href="/models/example">Example</a>""",
+            models_url: f"""
+                <meta property="og:url" content="{models_url}">
+                <div id="nameBox"><h3>Example</h3></div>
+                <div id="biodata"><div>Nationality: Canadian</div></div>
+                <div id="p-credits"><ul><li>Paris <br><a href="/agency/example">Example Paris</a></li></ul></div>
+                <div id="biotxt"><div class="mdcdbmore">Model and printmaker.</div><a>more</a></div>
+                <table id="inchtable"><thead><tr><th>Height (ft in)</th><th>Bust (in)</th><th>Shoe (us)</th></tr></thead>
+                <tbody><tr><td>5' 7"</td><td>32"</td><td>8</td></tr></tbody></table>
+                <table id="cmtable"><thead><tr><th>Height (cm)</th><th>Bust (cm)</th><th>Shoe (us)</th></tr></thead>
+                <tbody><tr><td>170</td><td>81</td><td>8</td></tr></tbody></table>
+                <div id="socialLinks"><a href="https://instagram.com/example">Instagram</a></div>""",
         }
         with browser_context(self.window.profiles.profile, headless=True) as context:
             page = context.pages[0]
@@ -781,6 +797,11 @@ class FamousGopherTests(unittest.TestCase):
             sparse = PROVIDERS[BABEPEDIA](page, "Example")
             self.assertEqual(sparse["performer"], {})
             self.assertEqual(self.window.save_scan(sparse), saved_id)
+            pages[models_url] = f'<meta property="og:url" content="{models_url}"><div id="nameBox"><h3>Example</h3></div>'
+            sparse = PROVIDERS[MODELS](page, "Example")
+            self.assertEqual(sparse["personal_details"], {})
+            self.assertEqual(sparse["performer"], {})
+            self.assertEqual(self.window.save_scan(sparse), saved[MODELS])
         babepedia = scanned[BABEPEDIA]
         self.assertEqual(babepedia["personal_details"], {"Birthplace": "Cork, Ireland", "Nationality": "Canadian"})
         self.assertEqual(babepedia["performer"], {
@@ -802,8 +823,21 @@ class FamousGopherTests(unittest.TestCase):
         birth = self.window.library.profile_evidence(saved_id)[("facts", "birthDate")]['"1980-01-01"']
         self.assertEqual(len(birth["sources"]), 2)
         self.assertEqual(json.loads(birth["sources"][0]["statement"]), {"text": "Tuesday 1st of January 1980"})
-        self.assertEqual(self.window.history.count(), 2)
-        self.assertEqual(len(self.window.library.saved_people()), 2)
+        model_id = saved[MODELS]
+        self.window.show_person(model_id)
+        model = profile_rows(self.window)
+        self.assertEqual(model["Height"], "170 cm")
+        self.assertEqual(model["Bust"], "81 cm")
+        self.assertEqual(model["Shoe size"], "8 US")
+        self.assertEqual(model["Agencies"], "Example Paris")
+        self.assertEqual(model["Biography"], "Model and printmaker.")
+        self.assertNotIn("models.com", profile_text(self.window))
+        measurements = self.window.library.profile_evidence(model_id)[("performer", "height_cm")]
+        measure, = measurements.values()
+        raw = json.loads(measure["sources"][0]["statement"])["text"]
+        self.assertEqual([report["value"] for report in raw], ["170", '5\' 7"'])
+        self.assertEqual(self.window.history.count(), 3)
+        self.assertEqual(len(self.window.library.saved_people()), 3)
 
     def test_famous_birthdays_collects_bio_sections_and_retains_them_after_sparse_scan(self):
         from famousgopher.providers import famous_birthdays

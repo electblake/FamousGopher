@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Models.com searches and scans for modeling measurements, agencies, biographies, and official links.
+
 ## [0.16.0] - 2026-12-23
 
 ### Added
