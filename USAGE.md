@@ -18,11 +18,13 @@ Check providers, select a Chrome profile, enter one name and search. Sites run i
 
 To add a source to a saved person, select that person in **People** and search. For an unfamiliar source profile, choose a saved person in **Link scanned profile** or use **Create person**. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
 
-IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
+Search saves profiles in `library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
 
 IMDb reads the selected name page, its Personal details, and its Biography page. It keeps the published name disambiguation, aliases and nicknames, birth name, dates and places of birth or death, height with its original units, professions, biographies, and official links. The audited public sections expose no structured fields for standalone country or citizenship, gender, ethnicity, skin, hair or eye color, tattoos, piercings, weight, body measurements, anatomy, or career start and end dates. The scanner does not infer those properties from ancestry, photographs, or narrative text.
 
 Famous Birthdays publishes biography sections and birthplace information. The inspected profiles did not expose separately labeled appearance, measurements, anatomy, or career dates.
+
+Babepedia collects published aliases, birth and death dates, birthplace, nationality, professions, ethnicity, appearance, measurements, breast augmentation status, and career dates. Tattoos, piercings, and skin color are collected when explicitly labeled. The inspected profiles did not expose separate gender, disambiguation, country, skin color, penis length, or circumcision fields. Official URLs go to link review. An IMDb name ID is retained as evidence for matching people.
 
 Search can also collect an English Wikipedia biography or a Wikidata person record. Wikipedia reads the article lead and published infobox fields. Wikidata keeps statement references and the date precision supplied by the source. Both leave unpublished profile fields unset.
 

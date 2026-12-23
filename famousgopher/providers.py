@@ -2,7 +2,7 @@
 import json
 import re
 from datetime import UTC, datetime
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QLocale
 
@@ -10,8 +10,11 @@ from . import imdb
 
 BIRTHDAYS = "www.famousbirthdays.com"
 BABEPEDIA = "www.babepedia.com"
-FREEONES = "www.freeones.com"
 WAIT = 180_000
+UNPUBLISHED = {"", "-", "n/a", "unknown", "not specified"}
+AUGMENTATION = {"real/natural": False, "fake/enhanced": True}
+CAREER_SPAN = re.compile(r"^(\d{4})\s*[-–]\s*(\d{4}|present)\b", re.IGNORECASE)
+BABEPEDIA_DATE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th) of ([A-Za-z]+) (\d{4})\b")
 
 
 def record(profile_url, name, details, facts, links):
@@ -85,44 +88,74 @@ def babepedia(page, name):
     search_form(page, BABEPEDIA, 'input[placeholder*="search" i]:visible', name)
     page.wait_for_url(re.compile(r"https://www\.babepedia\.com/babe/[^/?#]+"),
                       wait_until="domcontentloaded", timeout=WAIT)
+    return read_babepedia(page)
+
+
+def field_report(section, field, value, raw):
+    return {"section": section, "field": field, "value": value, "statement": {"text": raw}}
+
+
+def read_babepedia(page):
     title = page.locator("h1#babename").inner_text(timeout=WAIT).strip()
-    fields = page.locator("span:has(+ span)").evaluate_all("""labels => {
-        const fields = {};
-        for (const label of labels) {
-            const key = label.innerText.trim().replace(/:$/, "");
-            if (["Born", "Died", "Birthplace", "Nationality", "Profession", "Years active",
-                 "Height", "Hair color", "Eye color"].includes(key)) {
-                fields[key] = label.nextElementSibling.innerText.trim();
-            }
-        }
-        return fields;
-    }""")
+    rows = page.locator(".info-item > .label + .value").evaluate_all("""values => values.map(value => {
+        const label = value.previousElementSibling.innerText.trim().replace(/:$/, "");
+        const content = value.cloneNode(true);
+        content.querySelectorAll('.countryrank, small, #cupconversions').forEach(node => node.remove());
+        return [label, content.textContent.trim()];
+    })""")
+    fields = {label: value for label, value in rows if value.casefold() not in UNPUBLISHED}
+    details = {key: fields[key] for key in ("Birthplace", "Nationality", "Bra/cup size") if key in fields}
+    if "Nationality" in details:
+        details["Nationality"] = details["Nationality"].removeprefix("(").removesuffix(")")
+    professions = [job.strip() for label in ("Profession", "Professions") if label in fields
+                   for job in fields[label].split(",") if job.strip()]
+    facts = {"jobTitle": list(dict.fromkeys(professions))} if professions else {}
+    performer = {key: fields[label] for label, key in {
+        "Ethnicity": "ethnicity", "Hair color": "hair_color", "Eye color": "eye_color", "Skin color": "skin_color",
+        "Height": "height_cm", "Weight": "weight", "Measurements": "measurements",
+        "Tattoos": "tattoos", "Piercings": "piercings",
+    }.items() if label in fields}
+    aliases = page.locator("#aliasinfo .aliasname").all_text_contents()
+    headings = page.locator("#aka").evaluate_all("""rows => rows.map(row => {
+        const heading = row.cloneNode(true);
+        heading.querySelectorAll('small').forEach(node => node.remove());
+        return heading.textContent.trim();
+    })""")
+    aliases.extend(alias for heading in headings for alias in heading.split(" - "))
+    aliases = list(dict.fromkeys(alias.strip() for alias in aliases if alias.strip()))
+    if aliases:
+        performer["alias_list"] = aliases
+    statements = []
+    for label, field in (("Born", "birthDate"), ("Died", "deathDate")):
+        if label in fields:
+            raw = fields[label]
+            match = BABEPEDIA_DATE.search(raw)
+            value = datetime.strptime(" ".join(match.groups()), "%d %B %Y").date().isoformat() if match else raw
+            facts[field] = value
+            statements.append(field_report("facts", field, value, raw))
+    if "Years active" in fields:
+        years = fields["Years active"]
+        if span := CAREER_SPAN.match(years):
+            for key, value in (("career_start", span[1]), ("career_end", span[2])):
+                performer[key] = value
+                statements.append(field_report("performer", key, value, years))
+        else:
+            details["Years active"] = years
+    if "Boobs" in fields and (key := fields["Boobs"].casefold()) in AUGMENTATION:
+        performer["fake_tits"] = AUGMENTATION[key]
+        statements.append(field_report("performer", "fake_tits", performer["fake_tits"], fields["Boobs"]))
     links = page.locator("#socialicons > a[href]").evaluate_all("as => as.map(a => a.href)")
-    return record(page.url, title, fields, {}, links)
-
-
-def freeones(page, name):
-    page.goto(f"https://{FREEONES}/?{urlencode({'s': name})}", wait_until="domcontentloaded")
-    page.locator("h1.performer-title").wait_for(timeout=WAIT)
-    slug = urlsplit(page.url).path.split("/")[1]
-    page.goto(f"https://{FREEONES}/{slug}/bio/", wait_until="domcontentloaded")
-    rows = page.locator("div[data-fxgp-bio-field-container][data-field-value]")
-    page.locator('div[data-field-key="name"][data-field-value]').wait_for(
-        state="attached", timeout=WAIT)
-    data = rows.evaluate_all("""rows => Object.fromEntries(rows
-        .filter(row => row.dataset.fieldValue !== "N/A")
-        .map(row => [row.dataset.fieldKey, row.dataset.fieldValue]))""")
-    labels = {"dateOfBirth": "Born", "country": "Country", "height": "Height",
-              "careerStart": "Career start", "careerStatus": "Career status",
-              "hairColor": "Hair color", "eyeColor": "Eye color"}
-    details = {label: data[key] for key, label in labels.items() if key in data}
-    links = page.locator("div.follow a[href]").evaluate_all("as => as.map(a => a.href)")
-    return record(page.url, data["name"], details, {}, links)
+    imdb_links = [match[1] for link in links if (match := imdb.PERSON.fullmatch(link))]
+    person = record(page.url, title, details, facts, [link for link in links if not imdb.PERSON.fullmatch(link)])
+    person["performer"] = performer
+    person["source_statements"] = statements
+    if imdb_links:
+        person["external_ids"] = {"imdb.com": imdb_links[0]}
+    return person
 
 
 PROVIDERS = {
     "www.imdb.com": imdb.scan,
     BIRTHDAYS: famous_birthdays,
     BABEPEDIA: babepedia,
-    FREEONES: freeones,
 }

@@ -728,14 +728,16 @@ class FamousGopherTests(unittest.TestCase):
         self.assertTrue(reopened.visit.isEnabled())
 
     def test_directory_scans(self):
-        from famousgopher.providers import BABEPEDIA, BIRTHDAYS, FREEONES, PROVIDERS
+        from famousgopher.providers import BABEPEDIA, BIRTHDAYS, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 7)
+        self.assertEqual(self.window.sites.rowCount(), 6)
+        self.assertNotIn("www.freeones.com", self.window.hosts)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)
-        for host in (BIRTHDAYS, BABEPEDIA, FREEONES):
+        for host in (BIRTHDAYS, BABEPEDIA):
             self.window.hosts[host].setCheckState(Qt.Checked)
-        self.assertEqual(self.window.selected_sites(), [BIRTHDAYS, BABEPEDIA, FREEONES])
+        self.assertEqual(self.window.selected_sites(), [BIRTHDAYS, BABEPEDIA])
+        profile_url = f"https://{BABEPEDIA}/babe/Example"
         pages = {
             f"https://{BIRTHDAYS}/": '<form action="/people/example.html"><input id="main-search"></form>',
             f"https://{BIRTHDAYS}/people/example.html": """
@@ -743,28 +745,65 @@ class FamousGopherTests(unittest.TestCase):
                 "name":"Example","url":"https://www.famousbirthdays.com/people/example.html",
                 "birthDate":"1980-01-01","sameAs":["https://instagram.com/example"]}]}</script>""",
             f"https://{BABEPEDIA}/": '<form action="/babe/Example"><input placeholder="Search"></form>',
-            f"https://{BABEPEDIA}/babe/Example": """
-                <h1 id="babename">Example</h1><span>Born:</span><span>1980</span>
-                <div id="socialicons"><a href="https://instagram.com/example">Instagram</a></div>""",
-            f"https://{FREEONES}/": '<script>location.href="/example/"</script>',
-            f"https://{FREEONES}/example/": '<h1 class="performer-title">Example</h1>',
-            f"https://{FREEONES}/example/bio/": """
-                <div data-fxgp-bio-field-container data-field-key="name" data-field-value="Example"></div>
-                <div data-fxgp-bio-field-container data-field-key="country" data-field-value="Canada"></div>
-                <div class="follow"><a href="https://instagram.com/example">Instagram</a></div>""",
+            profile_url: """
+                <h1 id="babename">Example</h1>
+                <h2 id="aka"><small>Also known as:</small> Alias A - Alias B</h2>
+                <div id="aliasinfo"><span class="aliasname">Alias A</span></div>
+                <div class="info-item"><span class="label">Born:</span><span class="value">Tuesday 1st of January 1980</span></div>
+                <div class="info-item"><span class="label">Died:</span><span class="value">Thursday 2nd of January 2020 (age 40)</span></div>
+                <div class="info-item"><span class="label">Years active:</span><span class="value">1999-present (26 years active)</span></div>
+                <div class="info-item"><span class="label">Birthplace:</span><span class="value">Cork, Ireland <a class="countryrank">(#7)</a></span></div>
+                <div class="info-item"><span class="label">Nationality:</span><span class="value">(Canadian)</span></div>
+                <div class="info-item"><span class="label">Profession:</span><span class="value">Actor</span></div>
+                <div class="info-item"><span class="label">Weight:</span><span class="value">122 lbs (or 55 kg)</span></div>
+                <div class="info-item"><span class="label">Measurements:</span><span class="value">34–24–34 in</span></div>
+                <div class="info-item"><span class="label">Boobs:</span><span class="value">Real/Natural</span></div>
+                <div class="info-item"><span class="label">Skin color:</span><span class="value">Unknown</span></div>
+                <div id="socialicons"><a href="https://instagram.com/example">Instagram</a>
+                <a href="https://www.imdb.com/name/nm1234567/">IMDb</a></div>""",
         }
         with browser_context(self.window.profiles.profile, headless=True) as context:
             page = context.pages[0]
             page.route("**/*", lambda route: route.fulfill(
-                content_type="text/html", body=pages[route.request.url.split("?")[0]]))
+                content_type="text/html; charset=utf-8", body=pages[route.request.url.split("?")[0]]))
+            scanned = {}
+            saved = {}
             for site in self.window.selected_sites():
                 person = PROVIDERS[site](page, "Example")
                 self.assertEqual(person["official_sites"][0]["url"], "https://instagram.com/example")
                 self.assertEqual(person["name"], "Example")
-                self.window.save_person(person)
-        self.assertEqual(person["personal_details"], {"Country": "Canada"})
-        self.assertEqual(self.window.history.count(), 3)
-        self.assertEqual(len(self.window.library.saved_people()), 3)
+                saved[site] = self.window.save_person(person)
+                scanned[site] = person
+            saved_id = saved[BABEPEDIA]
+            self.window.library.choose_value(saved_id, "performer", "weight", "56 kg")
+            self.assertEqual(self.window.save_scan(PROVIDERS[BABEPEDIA](page, "Example")), saved_id)
+            pages[profile_url] = '<h1 id="babename">Example</h1>'
+            sparse = PROVIDERS[BABEPEDIA](page, "Example")
+            self.assertEqual(sparse["performer"], {})
+            self.assertEqual(self.window.save_scan(sparse), saved_id)
+        babepedia = scanned[BABEPEDIA]
+        self.assertEqual(babepedia["personal_details"], {"Birthplace": "Cork, Ireland", "Nationality": "Canadian"})
+        self.assertEqual(babepedia["performer"], {
+            "weight": "122 lbs (or 55 kg)", "measurements": "34–24–34 in", "alias_list": ["Alias A", "Alias B"],
+            "career_start": "1999", "career_end": "present", "fake_tits": False,
+        })
+        self.assertEqual(babepedia["facts"], {
+            "birthDate": "1980-01-01", "deathDate": "2020-01-02", "jobTitle": ["Actor"],
+        })
+        self.assertEqual(babepedia["external_ids"], {"imdb.com": "nm1234567"})
+        self.assertEqual(len(babepedia["official_sites"]), 1)
+        self.window.show_person(saved_id)
+        properties = profile_rows(self.window)
+        self.assertEqual(properties["Weight"], "56 kg")
+        self.assertEqual(properties["Measurements"], "34–24–34 in")
+        self.assertEqual(properties["Breast augmentation"], "No")
+        self.assertNotIn("Skin color", properties)
+        self.assertNotIn("babepedia.com", profile_text(self.window))
+        birth = self.window.library.profile_evidence(saved_id)[("facts", "birthDate")]['"1980-01-01"']
+        self.assertEqual(len(birth["sources"]), 2)
+        self.assertEqual(json.loads(birth["sources"][0]["statement"]), {"text": "Tuesday 1st of January 1980"})
+        self.assertEqual(self.window.history.count(), 2)
+        self.assertEqual(len(self.window.library.saved_people()), 2)
 
     def test_famous_birthdays_collects_bio_sections_and_retains_them_after_sparse_scan(self):
         from famousgopher.providers import famous_birthdays

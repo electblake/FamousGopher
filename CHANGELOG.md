@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expanded Babepedia scans to include aliases, origin, appearance, measurements, and published career details.
+
+### Removed
+
+- Removed FreeOnes from Search.
+
 ## [0.15.0] - 2026-12-23
 
 ### Added
