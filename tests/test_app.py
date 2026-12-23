@@ -966,10 +966,69 @@ main()
         self.assertEqual({json.loads(row["statement"])["source_section"] for row in reports}, {"Body Measurements"})
         self.assertTrue(any("Height in Feet" in json.loads(row["statement"])["text"] for row in reports))
 
+    def test_famous_people_scan_keeps_profile_provenance_after_sparse_rescan(self):
+        from famousgopher.providers import FAMOUS_PEOPLE, PROVIDERS
+
+        url = f"https://{FAMOUS_PEOPLE}/profiles/example-person-5037.php"
+        profile = f'<meta property="og:url" content="{url}"><div class="pname"><h1>Example Person <span class="bio">Biography</span></h1></div>'
+        full = profile + """
+            <div class="main_qf">
+                <p class="quickfactsdata"><span class="quickfactstitle">Birthday:</span> March 10, 1984 (Pisces)</p>
+                <p class="quickfactsdata"><span class="quickfactstitle">Born In:</span> Example City, Canada</p>
+            </div>
+            <div class="fps-desc">
+                <p class="quickfactsdata"><span class="quickfactstitle">Also Known As:</span> Example A</p>
+                <p class="quickfactsdata"><span class="quickfactstitle">Born Country:</span> Canada</p>
+                <p class="quickfactsdata"><span class="quickfactstitle">Ancestry:</span> Irish</p>
+                <p class="quickfactsdata"><span class="quickfactstitle">Height:</span> 5'7" (170 cm)</p>
+                <p class="quickfactsdata"><span class="combi_links">
+                    <a class="also_listed_bottom">Actresses</a>
+                    <a class="also_listed_bottom">Directors</a>
+                    <a class="also_listed_bottom">Canadian Women</a>
+                </span></p>
+            </div>
+            <div class="sec_heading">Career</div><div class="newpara_desc">First directed a play.</div>
+            <div class="sec_heading">Personal Life</div>
+            <div class="newpara_desc">Example Person has dual citizenship – Canada and Ireland.</div>
+        """
+        with browser_context(self.window.profiles.profile, headless=True) as context:
+            page = context.pages[0]
+            page.route(f"https://{FAMOUS_PEOPLE}/", lambda route: route.fulfill(
+                content_type="text/html", body='<form id="cse-search-box" action="/search.php"><input name="q"></form>'))
+            page.route(f"https://{FAMOUS_PEOPLE}/search.php?*", lambda route: route.fulfill(
+                content_type="text/html", body=f'<a href="{url}?ref=search">Example Person</a>'
+                '<script>setTimeout(() => document.querySelector("a").click(), 300)</script>'))
+            result_html = full
+            page.route(url + "?ref=search", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8", body=result_html))
+            person = PROVIDERS[FAMOUS_PEOPLE](page, "Example Person")
+            self.assertEqual((person["id"], person["url"], person["name"]), ("5037", url, "Example Person"))
+            self.assertEqual(person["facts"], {"birthDate": "1984-03-10", "jobTitle": ["Actress", "Director"]})
+            self.assertEqual(person["performer"], {"height_cm": "170 cm", "alias_list": ["Example A"]})
+            self.assertEqual(person["personal_details"], {
+                "Birthplace": "Example City, Canada", "Birth country": "Canada", "Ancestry": "Irish",
+                "Career": "First directed a play.", "Countries of citizenship": ["Canada", "Ireland"],
+            })
+            person_id = self.window.save_scan(person)
+            self.window.library.choose_value(person_id, "performer", "height_cm", "171 cm")
+            result_html = profile
+            sparse = PROVIDERS[FAMOUS_PEOPLE](page, "Example Person")
+            self.assertEqual(sparse["performer"], {})
+            self.assertEqual(self.window.save_scan(sparse), person_id)
+        library = self.window.library
+        self.assertEqual(library.person(person_id)["performer"]["height_cm"], "171 cm")
+        evidence = library.profile_evidence(person_id)
+        original, = evidence["performer", "height_cm"][json.dumps("170 cm")]["sources"]
+        self.assertEqual(original["url"], url)
+        self.assertEqual(original["scanned_at"], person["scanned"])
+        self.assertEqual(json.loads(original["statement"]), {
+            "source_section": "Quick Facts", "text": {"Height": "5'7\" (170 cm)"},
+        })
+
     def test_directory_scans(self):
         from famousgopher.providers import BABEPEDIA, BIRTHDAYS, MODELS, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 9)
+        self.assertEqual(self.window.sites.rowCount(), 10)
         self.assertNotIn("www.freeones.com", self.window.hosts)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added TheFamousPeople.com as a source for published profile facts, occupations, and career details.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added

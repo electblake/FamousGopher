@@ -14,6 +14,8 @@ BABEPEDIA = "www.babepedia.com"
 MODELS = "models.com"
 BODYSIZEX = "bodysizex.com"
 CELEBRITY_INSIDE = "celebrityinside.com"
+FAMOUS_PEOPLE = "www.thefamouspeople.com"
+FAMOUS_PEOPLE_PROFILE = re.compile(r"https://www\.thefamouspeople\.com/profiles/[^/?#]+-(\d+)\.php(?:[?#].*)?")
 WAIT = 180_000
 UNPUBLISHED = {"", "-", "n/a", "unknown", "not specified"}
 AUGMENTATION = {"real/natural": False, "fake/enhanced": True}
@@ -371,6 +373,118 @@ def celebrity_inside(page, name):
     return measurement_profile(url, f"{CELEBRITY_INSIDE}-{article_id}", title, rows)
 
 
+FAMOUS_PEOPLE_FIELDS = {
+    "birthday": ("facts", "birthDate"),
+    "died on": ("facts", "deathDate"),
+    "born in": ("personal_details", "Birthplace"),
+    "born country": ("personal_details", "Birth country"),
+    "died in": ("personal_details", "Place of death"),
+    "ancestry": ("personal_details", "Ancestry"),
+    "nationality": ("personal_details", "Nationality"),
+    "citizenship": ("personal_details", "Countries of citizenship"),
+    "also known as": ("performer", "alias_list"),
+    "gender": ("performer", "gender"),
+    "birth name": ("personal_details", "Birth name"),
+    "ethnicity": ("performer", "ethnicity"),
+    "height": ("performer", "height_cm"),
+    "weight": ("performer", "weight"),
+    "measurements": ("performer", "measurements"),
+    "occupation": ("facts", "jobTitle"),
+    "occupations": ("facts", "jobTitle"),
+    "hair color": ("performer", "hair_color"),
+    "eye color": ("performer", "eye_color"),
+    "skin color": ("performer", "skin_color"),
+    "tattoos": ("performer", "tattoos"),
+    "piercings": ("performer", "piercings"),
+}
+FAMOUS_PEOPLE_CITIZENSHIP = re.compile(r"\b(?:has|holds) (?:dual )?citizenship\s*[-–—:]\s*([^.]+)\.",
+                                       re.IGNORECASE)
+
+
+def famous_people(page, name):
+    search_form(page, FAMOUS_PEOPLE, '#cse-search-box input[name="q"]', name)
+    page.wait_for_url(FAMOUS_PEOPLE_PROFILE, wait_until="domcontentloaded", timeout=WAIT)
+    url = page.locator('meta[property="og:url"]').get_attribute("content")
+    source_id = FAMOUS_PEOPLE_PROFILE.fullmatch(url)[1]
+    title = page.locator(".pname h1").evaluate("""node => {
+        const copy = node.cloneNode(true);
+        copy.querySelector('.bio')?.remove();
+        return copy.textContent.trim();
+    }""")
+    rows = page.locator(".main_qf .quickfactsdata, .fps-desc > .quickfactsdata").evaluate_all("""nodes =>
+        nodes.flatMap(node => {
+            const label = node.querySelector('.quickfactstitle')?.textContent.trim();
+            if (!label) return [];
+            return [[node.closest('.main_qf') ? 'Profile' : 'Quick Facts',
+                     label.replace(/:$/, ''), node.innerText.trim().slice(label.length).trim()]];
+        })
+    """)
+    biography = page.locator(".sec_heading, .newpara_desc").evaluate_all("""nodes => {
+        const sections = {};
+        let heading;
+        for (const node of nodes) {
+            if (node.matches('.sec_heading')) {
+                heading = node.innerText.trim();
+            } else if (heading && node.innerText.trim()) {
+                (sections[heading] ??= []).push(node.innerText.trim());
+            }
+        }
+        return sections;
+    }""")
+    targets = {"personal_details": {}, "performer": {}, "facts": {}}
+    statements = []
+
+    def observe(source_section, label, original, section, field, value):
+        targets[section].setdefault(field, value)
+        statements.append({"section": section, "field": field, "value": value,
+                           "statement": {"source_section": source_section, "text": {label: original}}})
+
+    for source_section, label, original in rows:
+        key = label.casefold()
+        if original.casefold() in MEASUREMENT_PLACEHOLDERS:
+            continue
+        if key == "years active" and (span := CAREER_SPAN.match(original)):
+            observe(source_section, label, original, "performer", "career_start", span[1])
+            observe(source_section, label, original, "performer", "career_end", span[2])
+        if key not in FAMOUS_PEOPLE_FIELDS:
+            continue
+        section, field = FAMOUS_PEOPLE_FIELDS[key]
+        value = original
+        if field in {"birthDate", "deathDate"}:
+            value = normalized(field, original.split(" (", 1)[0])
+        elif field in {"height_cm", "weight"}:
+            measurement = re.search(r"\b\d+(?:\.\d+)?\s*(?:cm|m|kg)\b", original, re.IGNORECASE)
+            value = measurement[0] if measurement else original.split(", ", 1)[0]
+        elif field in {"alias_list", "jobTitle", "Countries of citizenship"}:
+            value = [item.strip() for item in re.split(r",| and ", original) if item.strip()]
+        observe(source_section, label, original, section, field, value)
+
+    occupations = page.locator(".fps-desc > p .combi_links a.also_listed_bottom").all_inner_texts()
+    occupations = [label.strip() for label in occupations if not re.search(
+        r"\b(?:men|women|males|females|people|celebrities|personalities)$", label.strip(), re.IGNORECASE)]
+    if occupations:
+        singular = {"Actresses": "Actress", "Actors": "Actor", "Directors": "Director"}
+        jobs = [singular.get(label, label) for label in occupations]
+        observe("Quick Facts", "Occupation categories", occupations, "facts", "jobTitle", jobs)
+
+    for heading, display in (("Childhood & Early Life", "Childhood and early life"), ("Career", "Career"),
+                             ("Major Works", "Major works")):
+        if heading in biography:
+            text = "\n\n".join(biography[heading])
+            observe(heading, heading, text, "personal_details", display, text)
+    for heading, paragraphs in biography.items():
+        if not heading.startswith("Personal Life"):
+            continue
+        for paragraph in paragraphs:
+            if match := FAMOUS_PEOPLE_CITIZENSHIP.search(paragraph):
+                countries = [country.strip() for country in re.split(r",| and ", match[1]) if country.strip()]
+                observe(heading, "Citizenship", match[0], "personal_details", "Countries of citizenship", countries)
+
+    person = record(url, title, targets["personal_details"], targets["facts"], [])
+    person.update(id=source_id, performer=targets["performer"], source_statements=statements)
+    return person
+
+
 PROVIDERS = {
     "www.imdb.com": imdb.scan,
     BIRTHDAYS: famous_birthdays,
@@ -378,4 +492,5 @@ PROVIDERS = {
     MODELS: models,
     BODYSIZEX: bodysizex,
     CELEBRITY_INSIDE: celebrity_inside,
+    FAMOUS_PEOPLE: famous_people,
 }
