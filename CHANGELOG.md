@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expanded IMDb scans to collect full biographies, aliases, birth names, and published birth and death locations.
+
+### Changed
+
+- Moved biographies below the other profile properties so long biographies leave the key details visible.
+
 ## [0.14.0] - 2026-12-22
 
 ### Added

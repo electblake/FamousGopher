@@ -1,10 +1,27 @@
-"""Collect one person selected in the IMDb search tab."""
+"""Collect the IMDb person selected in the search tab and their published biography."""
 import json
 import re
 from datetime import UTC, datetime
-from urllib.parse import urlencode, urlsplit
+from html import unescape
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-PERSON = re.compile(r"https://www\.imdb\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?name/(nm\d+)/(?:\?.*)?$")
+PERSON = re.compile(r"https://www\.imdb\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?name/(nm\d+)/?(?:[?#].*)?$")
+PROFILE_ROWS = """
+    rows => rows.flatMap(row => {
+        const label = row.firstElementChild.innerText.trim();
+        if (!['Alternative names', 'Nickname', 'Nicknames', 'Official sites', 'Social media',
+              'Birth name', 'Height', 'Born', 'Died'].includes(label)) return [];
+        const content = row.querySelector(':scope > div');
+        const items = content.querySelectorAll(':scope > ul > li, :scope > ul > [data-testid]');
+        const values = items.length
+            ? Array.from(items, item => item.innerText.trim()).filter(Boolean)
+            : [content.innerText.trim()].filter(Boolean);
+        const links = Array.from(content.querySelectorAll('a[href]'), anchor => ({
+            label: anchor.innerText.trim(), url: anchor.href
+        }));
+        return values.length ? [{label, values, links}] : [];
+    })
+"""
 
 
 def search_url(name):
@@ -12,39 +29,100 @@ def search_url(name):
 
 
 def read_person(page):
-    script = page.locator('script[type="application/ld+json"]').first
-    data = json.loads(script.text_content(timeout=180_000))
     imdb_id = PERSON.fullmatch(page.url)[1]
-    page.locator("main").wait_for()
-    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-    heading = page.get_by_text("Personal details", exact=True).first
-    heading.scroll_into_view_if_needed()
-    details = heading.locator("xpath=ancestor::section[1]")
-    personal = details.locator("li").evaluate_all("""rows => {
-        const fields = {};
-        for (const row of rows) {
-            const [label, ...values] = row.innerText.split("\\n");
-            if (["Height", "Born", "Died", "Birth name", "Alternative names"].includes(label)) {
-                fields[label] = values.join(", ");
-            }
-        }
-        return fields;
-    }""")
-    sites = page.get_by_text("Official sites", exact=True).locator(
-        "xpath=ancestor::li[1]//a[@href]"
-    ).evaluate_all("""anchors => anchors.map(a => ({label: a.innerText, url: a.href}))""")
+    url = f"https://www.imdb.com/name/{imdb_id}/"
+    main = page.locator("main")
+    main.locator("h1").wait_for()
+    script = page.locator('script[type="application/ld+json"]').first
+    data = json.loads(script.text_content())["mainEntity"]
+    facts = {key: data[key] for key in ("birthDate", "deathDate", "jobTitle") if data.get(key)}
+    performer = {}
+    suffix = main.get_by_test_id("hero__primary-text-suffix").all_text_contents()
+    if suffix and suffix[0].strip():
+        performer["disambiguation"] = suffix[0].strip()
+
+    personal_section = main.get_by_test_id("PersonalDetails")
+    for label in ("Alternative names", "Official sites", "Social media"):
+        control = personal_section.get_by_role("button", name=f"Expand {label}", exact=True)
+        if control.count():
+            control.press("Enter")
+    personal_rows = personal_section.locator('li[data-testid^="nm_pd_"]').evaluate_all(PROFILE_ROWS)
+    bio_url = url + "bio/"
+    page.goto(bio_url, wait_until="domcontentloaded")
+    main.get_by_role("heading", name="Biography", exact=True).first.wait_for()
+    overview_rows = main.get_by_test_id("sub-section-overview").locator(
+        'li[data-testid="list-item"]'
+    ).evaluate_all(PROFILE_ROWS)
+    biographies = [text.strip() for text in main.get_by_test_id("sub-section-mini_bio")
+                   .locator(".ipc-html-content-inner-div").all_inner_texts() if text.strip()]
+    statements = []
+    biographies = list(dict.fromkeys(biographies))
+    summaries = [(bio_url, text) for text in biographies]
+    if data.get("description"):
+        summaries.append((url, unescape(data["description"])))
+    if summaries:
+        facts["description"] = summaries[0][1]
+        statements.extend({"section": "facts", "field": "description", "value": text,
+                           "statement": {"url": source_url, "text": text}} for source_url, text in summaries)
+
+    aliases = []
+    sites = {}
+    personal = {}
+    for rows, source_url in ((personal_rows, url), (overview_rows, bio_url)):
+        for row in rows:
+            label, values = row["label"], row["values"]
+            if label in {"Alternative names", "Nickname", "Nicknames"}:
+                aliases.extend(name.strip() for value in values for name in value.splitlines() if name.strip())
+            elif label in {"Official sites", "Social media"}:
+                for link in row["links"]:
+                    parts = urlsplit(link["url"])
+                    if parts.scheme in {"http", "https"} and not (
+                        parts.hostname == "imdb.com" or parts.hostname.endswith(".imdb.com")
+                    ):
+                        sites.setdefault(link["url"], link)
+            elif label == "Birth name":
+                personal[label] = values[0]
+                statements.append({"section": "personal_details", "field": label, "value": values[0],
+                                   "statement": {"url": source_url, "text": values[0]}})
+            elif label == "Height":
+                performer["height_cm"] = values[0]
+                statements.append({"section": "performer", "field": "height_cm", "value": values[0],
+                                   "statement": {"url": source_url, "text": values[0]}})
+            elif label in {"Born", "Died"}:
+                date_label, place_label, place_query = {
+                    "Born": ("birthDate", "Birthplace", "birth_place"),
+                    "Died": ("deathDate", "Place of death", "death_place"),
+                }[label]
+                place_links = [link["label"] for link in row["links"]
+                               if place_query in parse_qs(urlsplit(link["url"]).query)]
+                parts = values if len(values) > 1 else values[0].split(" · ", 1)
+                dates = [part for part in parts[:1] if part not in place_links]
+                places = parts[1:] if dates else parts
+                if dates:
+                    facts.setdefault(date_label, dates[0])
+                    statements.append({"section": "facts", "field": date_label, "value": dates[0],
+                                       "statement": {"url": source_url, "text": values}})
+                if places:
+                    place = ", ".join(places)
+                    personal[place_label] = place
+                    statements.append({"section": "personal_details", "field": place_label, "value": place,
+                                       "statement": {"url": source_url, "text": values}})
+    if aliases:
+        performer["alias_list"] = list(dict.fromkeys(aliases))
+    for key in ("birthDate", "deathDate"):
+        if data.get(key):
+            statements.append({"section": "facts", "field": key, "value": data[key],
+                               "statement": {"url": url, key: data[key]}})
     return {
         "id": imdb_id,
-        "url": f"https://www.imdb.com/name/{imdb_id}/",
+        "url": url,
         "name": data["name"],
         "scanned": datetime.now(UTC).isoformat(timespec="seconds"),
         "personal_details": personal,
-        "facts": {key: data[key] for key in (
-            "birthDate", "deathDate", "jobTitle", "description"
-        ) if key in data},
-        "official_sites": [site for site in sites
-                           if urlsplit(site["url"]).scheme in {"http", "https"}
-                           and urlsplit(site["url"]).hostname != "www.imdb.com"],
+        "facts": facts,
+        "performer": performer,
+        "source_statements": statements,
+        "official_sites": list(sites.values()),
     }
 
 

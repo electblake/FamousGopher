@@ -26,15 +26,33 @@ from famousgopher.profile_review import ProfileReview
 PROFILE = "https://www.imdb.com/name/nm1234567/?ref_=fn_all_nme_1"
 HTML = """
 <script type="application/ld+json">
-{"@type":"Person","name":"Renée Example","birthDate":"1978-05-20",
-"jobTitle":["Actor","Writer"],"description":"A <script> & B"}
+{"@type":"Article","name":"Renée Example","mainEntity":{"@type":"Person","name":"Renée Example",
+"birthDate":"1978-05-20","jobTitle":["Actor","Writer"],"description":"A &lt;script&gt; &amp; B"}}
 </script>
-<main><section><h3>Personal details</h3>
-<ul><li><span>Height</span><div>1.75 m</div></li></ul>
-<ul><li><span>Official sites</span><ul>
+<main><h1>Renée Example <span data-testid="hero__primary-text-suffix">(I)</span></h1>
+<section data-testid="PersonalDetails"><h3>Personal details</h3>
+<ul><li data-testid="nm_pd_ans"><span>Alternative names</span><div><ul><li>Ré Example</li></ul></div>
+<button aria-label="Expand Alternative names"
+onclick="this.parentElement.querySelector('ul').insertAdjacentHTML('beforeend', '<li>R. Example</li>')">Expand</button></li>
+<li data-testid="nm_pd_he"><span>Height</span><div>1.75 m</div></li>
+<li data-testid="nm_pd_bl"><span>Born</span><div><ul><li>May 20, 1978</li><li>Montréal, Québec</li></ul></div></li>
+<li data-testid="nm_pd_os"><span>Official sites</span><div><ul>
 <li><a href="https://example.org/">Website</a></li>
 <li><a href="/name/nm1234567/externalsites/">More</a></li>
-</ul></li></ul></section></main>
+<li><a href="https://www.instagram.com/example/">Instagram</a></li>
+</ul></div></li></ul></section></main>
+"""
+BIO = """
+<main><h1>Biography</h1>
+<div data-testid="sub-section-overview"><ul>
+<li data-testid="list-item"><span>Born</span><div>May 20, 1978 · Montréal, Québec</div></li>
+<li data-testid="list-item"><span>Birth name</span><div>Renée Example</div></li>
+<li data-testid="list-item"><span>Height</span><div>1.75 m</div></li>
+<li data-testid="list-item"><span>Nickname</span><div>Ren</div></li>
+</ul></div>
+<div data-testid="sub-section-mini_bio"><div class="ipc-html-content-inner-div">
+Full published biography. A &lt;script&gt; &amp; B.
+</div></div></main>
 """
 
 
@@ -92,12 +110,13 @@ class FamousGopherTests(unittest.TestCase):
             "Biography": biography.strip(), "Professions": "Actor\nWriter", "Official sites": website,
         })
         table.resizeRowsToContents()
-        self.assertGreater(table.rowHeight(4), table.rowHeight(0))
+        self.assertEqual(table.item(6, 0).text(), "Biography")
+        self.assertGreater(table.rowHeight(5), table.rowHeight(0))
         self.assertGreater(table.rowHeight(6), table.rowHeight(0))
-        table.setCurrentCell(4, 1)
+        table.setCurrentCell(6, 1)
         QTest.keyClick(table, Qt.Key_C, Qt.ControlModifier)
         self.assertEqual(QApplication.clipboard().text(), biography.strip())
-        table.setCurrentCell(6, 1)
+        table.setCurrentCell(5, 1)
         with patch.object(QDesktopServices, "openUrl") as open_url:
             QTest.keyClick(table, Qt.Key_Return)
         self.assertEqual(open_url.call_args.args[0].toString(), website)
@@ -662,18 +681,37 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(search_url(name), "https://www.imdb.com/find/?q=Ren%C3%A9e+Example&s=nm")
         with browser_context(self.window.profiles.profile, headless=True) as context:
             page = context.pages[0]
+            bio = "https://www.imdb.com/name/nm1234567/bio/"
             page.route(search_url(name), lambda route: route.fulfill(
-                content_type="text/html", body=f'<script>location.href="{PROFILE}"</script>'))
+                content_type="text/html", body=f'<a href="{PROFILE}">Renée Example</a>'
+                '<a href="/name/nm7654321/">Renée Example</a>'
+                '<script>setTimeout(() => document.querySelector("a").click(), 100)</script>'))
+            profiles = iter((HTML, """
+                <script type="application/ld+json">{"@type":"Article","mainEntity":
+                {"@type":"Person","name":"Renée Example"}}</script><main><h1>Renée Example</h1></main>
+            """))
+            biographies = iter((BIO, "<main><h1>Biography</h1></main>"))
             page.route(PROFILE, lambda route: route.fulfill(
-                content_type="text/html; charset=utf-8", body=HTML))
+                content_type="text/html; charset=utf-8", body=next(profiles)))
+            page.route(bio, lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8", body=next(biographies)))
             person = scan(page, name)
+            sparse = scan(page, name)
         self.assertEqual(person["name"], name)
         self.assertEqual(person["id"], "nm1234567")
         self.assertEqual(person["facts"]["birthDate"], "1978-05-20")
-        self.assertEqual(person["personal_details"]["Height"], "1.75 m")
-        self.assertEqual(person["official_sites"], [{"label": "Website", "url": "https://example.org/"}])
-        self.window.save_person(person)
-        self.window.save_person(person)
+        self.assertEqual(person["personal_details"], {"Birthplace": "Montréal, Québec", "Birth name": name})
+        self.assertEqual(person["performer"], {
+            "disambiguation": "(I)", "height_cm": "1.75 m", "alias_list": ["Ré Example", "R. Example", "Ren"],
+        })
+        self.assertEqual(sparse["performer"], {})
+        target = self.window.save_scan(person)
+        self.assertEqual(self.window.save_scan(sparse), target)
+        evidence = self.window.library.profile_evidence(target)
+        self.assertEqual(len(evidence[("facts", "birthDate")]['"1978-05-20"']["sources"]), 3)
+        self.assertEqual(set(evidence[("facts", "description")]), {
+            '"Full published biography. A <script> & B."', '"A <script> & B"',
+        })
         self.window.close()
         reopened = Window(self.root, self.settings)
         self.addCleanup(reopened.close)
@@ -682,7 +720,9 @@ class FamousGopherTests(unittest.TestCase):
         self.assertEqual(reopened.query.text(), name)
         self.assertIn("A <script> & B", profile_text(reopened))
         self.assertIn("Actor\nWriter", profile_text(reopened))
-        self.assertIn("https://example.org/", reopened.library.link_candidates(reopened.shown_person))
+        self.assertEqual(set(reopened.library.link_candidates(reopened.shown_person)), {
+            "https://example.org/", "https://www.instagram.com/example/",
+        })
         self.assertNotIn("·", reopened.history.item(0).text())
         self.assertEqual(reopened.output.toPlainText(), "")
         self.assertTrue(reopened.visit.isEnabled())

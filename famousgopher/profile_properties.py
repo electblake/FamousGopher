@@ -80,13 +80,15 @@ class ProfileProperties(QTableWidget):
                     continue
             self.add_property(label, value)
         for key, value in facts.items():
-            if FACT_LABELS[key] not in labels:
+            if key != "description" and FACT_LABELS[key] not in labels:
                 self.add_property(FACT_LABELS[key], value)
         for key, value in performer.items():
             self.add_property(PERFORMER_FIELDS[key], performer_value(key, value))
         for kind, label in (("website", "Official sites"), ("social", "Social accounts")):
             urls = [link["url"] for link in links if link["kind"] == kind]
             self.add_property(label, urls, urls)
+        if "description" in facts:
+            self.add_property(FACT_LABELS["description"], facts["description"])
         self.scrollToTop()
         self.schedule_row_layout()
 

@@ -8,6 +8,8 @@ To add a source to a saved person, select that person in **People** and search. 
 
 IMDb, Famous Birthdays, Babepedia and FreeOnes save profiles in `%LOCALAPPDATA%\FamousGopher\library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
 
+IMDb reads the selected name page, its Personal details, and its Biography page. It keeps the published name disambiguation, aliases and nicknames, birth name, dates and places of birth or death, height with its original units, professions, biographies, and official links. The audited public sections expose no structured fields for standalone country or citizenship, gender, ethnicity, skin, hair or eye color, tattoos, piercings, weight, body measurements, anatomy, or career start and end dates. The scanner does not infer those properties from ancestry, photographs, or narrative text.
+
 Famous Birthdays publishes biography sections and birthplace information. The inspected profiles did not expose separately labeled appearance, measurements, anatomy, or career dates.
 
 Search can also collect an English Wikipedia biography or a Wikidata person record. Wikipedia reads the article lead and published infobox fields. Wikidata keeps statement references and the date precision supplied by the source. Both leave unpublished profile fields unset.
