@@ -128,5 +128,20 @@ def read_person(page):
 
 def scan(page, name):
     page.goto(search_url(name), wait_until="domcontentloaded")
+    match = page.wait_for_function(r"""({query, pattern}) => {
+        const profile = new RegExp(pattern);
+        if (profile.test(location.href)) return location.href;
+        if (!location.pathname.endsWith('/find/')) return false;
+        const normalize = text => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const exact = new Map();
+        for (const link of document.querySelectorAll('main a.ipc-title-link-wrapper[href]')) {
+            if (!link.getClientRects().length || !profile.test(link.href) || normalize(link.innerText) !== normalize(query))
+                continue;
+            exact.set(new URL(link.href).pathname, link.href);
+        }
+        return exact.size === 1 && exact.values().next().value;
+    }""", arg={"query": name, "pattern": PERSON.pattern}, timeout=180_000).json_value()
+    if not PERSON.fullmatch(page.url):
+        page.goto(match, wait_until="domcontentloaded")
     page.wait_for_url(PERSON, wait_until="domcontentloaded", timeout=180_000)
     return read_person(page)

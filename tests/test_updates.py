@@ -50,13 +50,15 @@ class UpdateTests(unittest.TestCase):
 
 class LaunchTests(unittest.TestCase):
     def test_no_profile_does_not_read_or_write_persistent_settings_or_data(self):
-        def run(window_app, root, settings):
+        def run(window_app, root, settings, credentials):
             self.assertTrue(root.is_dir())
             roots.append(root)
             self.assertFalse(settings.contains("geometry"))
             self.assertFalse(settings.value("enabled/imdb", False, type=bool))
             settings.setValue("geometry", b"temporary")
             self.assertEqual(settings.value("geometry"), b"temporary")
+            self.assertIsNone(credentials.read())
+            credentials.save("fixture")
             (root / "library.sqlite3").write_bytes(b"temporary")
             return 0, None
 

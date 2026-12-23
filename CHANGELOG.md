@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added closable provider settings tabs.
+- Added TMDB token setup in Windows Credential Manager and a link to TMDB’s API settings.
+- Added a Cancel scan button that restores Search controls.
+
+### Fixed
+
+- Resumed IMDb scans after verification when the results contain one exact name match.
+
 ## [0.17.0] - 2026-12-23
 
 ### Added

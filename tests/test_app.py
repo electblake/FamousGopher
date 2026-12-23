@@ -8,16 +8,19 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QLineEdit, QMessageBox, QTabBar
 
+from famousgopher.api_providers import TMDB, WIKIDATA
 from famousgopher.app import Window
 from famousgopher.browser import browser_context
+from famousgopher.credentials import WindowsCredentials
 from famousgopher.imdb import scan, search_url
 from famousgopher.person_choice import PersonChoice
 from famousgopher.person_links import PersonLinks
@@ -85,6 +88,124 @@ class FamousGopherTests(unittest.TestCase):
         window.details.add_property("Name", "Result")
         window.clear()
         self.assertEqual(profile_text(window), "")
+
+    def test_provider_settings_open_from_mouse_and_keyboard_and_restore_the_last_tab(self):
+        window = self.window
+        table = window.sites
+        tabs = window.workspace
+        host = window.hosts[TMDB]
+        host.setCheckState(Qt.Checked)
+        window.query.setText("Cillian Murphy")
+        QApplication.processEvents()
+        position = table.visualItemRect(host).topLeft() + QPoint(45, table.rowHeight(host.row()) // 2)
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=position)
+        QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=position)
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), "TMDB Settings")
+        self.assertEqual(host.checkState(), Qt.Checked)
+        self.assertEqual(tabs.count(), 3)
+
+        with patch("famousgopher.app.QMenu") as menu_type:
+            window.provider_menu(position)
+            settings_action, = [call.args[1] for call in menu_type.return_value.addAction.call_args_list
+                                if call.args[0] == "Settings"]
+            settings_action()
+        self.assertEqual(tabs.count(), 3)
+        table.setCurrentItem(window.hosts[WIKIDATA])
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key_Return)
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), "wikidata.org Settings")
+        self.assertEqual(tabs.count(), 4)
+        window.close_provider_settings(tabs.currentIndex())
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), "TMDB Settings")
+        window.close_provider_settings(tabs.currentIndex())
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), "Search")
+        self.assertEqual(window.query.text(), "Cillian Murphy")
+        window.open_provider_settings(TMDB)
+        provider_index = tabs.currentIndex()
+        tabs.setCurrentIndex(1)
+        window.close_provider_settings(provider_index)
+        self.assertIs(tabs.currentWidget(), window.graph)
+        tabs.setCurrentIndex(0)
+        self.assertFalse(window.providers_dock.isHidden())
+        for index in (0, 1):
+            for side in (QTabBar.LeftSide, QTabBar.RightSide):
+                self.assertIsNone(tabs.tabBar().tabButton(index, side))
+        self.assertEqual(host.checkState(), Qt.Checked)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Credential Manager")
+    def test_tmdb_settings_store_token_and_worker_uses_it_after_reopening(self):
+        target = f"FamousGopher/Test/{uuid4()}"
+        store = WindowsCredentials(target)
+        self.addCleanup(lambda: store.remove() if store.read() is not None else None)
+        window = self.window
+        window.credentials = store
+        window.open_provider_settings(TMDB)
+        panel = window.workspace.currentWidget()
+        self.assertEqual(panel.token.echoMode(), QLineEdit.Password)
+        link, = [widget for widget in panel.findChildren(QLabel) if "Get API Key" in widget.text()]
+        with patch.object(QDesktopServices, "openUrl") as open_url:
+            link.linkActivated.emit("https://www.themoviedb.org/settings/api")
+        self.assertEqual(open_url.call_args.args[0].toString(), "https://www.themoviedb.org/settings/api")
+        panel.token.setText("first-fixture-token")
+        panel.save_button.click()
+        self.assertEqual(panel.token.text(), "")
+        self.assertEqual(store.read(), "first-fixture-token")
+        panel.token.setText("second-fixture-token")
+        panel.save_button.click()
+        self.assertEqual(store.read(), "second-fixture-token")
+        window.close()
+
+        reopened = Window(self.root, self.settings, WindowsCredentials(target))
+        self.addCleanup(reopened.close)
+        reopened.hosts[TMDB].setCheckState(Qt.Checked)
+        reopened.query.setText("Cillian Murphy")
+        start = reopened.process.start
+        script = """
+import io
+import json
+from urllib.parse import urlsplit
+from famousgopher import api_providers
+from famousgopher.worker import main
+
+def response(request, *, timeout):
+    assert request.get_header("Authorization") == "Bearer second-fixture-token"
+    assert "second-fixture-token" not in request.full_url
+    if urlsplit(request.full_url).path == "/3/search/person":
+        value = {"results": [{"id": 2037, "name": "Cillian Murphy", "known_for": []}]}
+    else:
+        assert urlsplit(request.full_url).path == "/3/person/2037"
+        value = {
+            "id": 2037, "name": "Cillian Murphy", "external_ids": {},
+            "combined_credits": {"crew": [], "cast": [{
+                "media_type": "tv", "id": 60574, "name": "Peaky Blinders",
+                "first_air_date": "2013-09-12", "credit_id": "credit-fixture"
+            }]}
+        }
+    return io.BytesIO(json.dumps(value).encode())
+
+api_providers.urlopen = response
+main()
+"""
+
+        def fixture(executable, arguments):
+            self.assertNotIn("second-fixture-token", arguments)
+            start(executable, ["-X", "utf8", "-c", script, *arguments[-3:]])
+
+        with patch.object(reopened.process, "start", side_effect=fixture):
+            finished = QSignalSpy(reopened.process.finished)
+            reopened.visit.click()
+            self.assertTrue(finished.wait(5000))
+            self.assertTrue(finished.wait(5000))
+        self.assertEqual([finished.at(i)[0] for i in range(2)], [0, 0], reopened.output.toPlainText())
+        self.assertEqual(reopened.library.saved_people()[0]["name"], "Cillian Murphy")
+        self.assertEqual(reopened.library.graph_titles()[0]["name"], "Peaky Blinders")
+        self.assertNotIn("second-fixture-token", reopened.output.toPlainText())
+        reopened.open_provider_settings(TMDB)
+        current = reopened.workspace.currentWidget()
+        self.assertEqual(current.token.text(), "")
+        self.assertTrue(current.remove_button.isEnabled())
+        current.remove_button.click()
+        self.assertIsNone(store.read())
 
     def test_profile_property_view_preserves_layout_and_value_actions(self):
         window = self.window
@@ -682,10 +803,17 @@ class FamousGopherTests(unittest.TestCase):
         with browser_context(self.window.profiles.profile, headless=True) as context:
             page = context.pages[0]
             bio = "https://www.imdb.com/name/nm1234567/bio/"
+            result = f'<a class="ipc-title-link-wrapper" href="{PROFILE}">Renée Example</a>'
+            searches = iter((
+                f'<main>{result}<a class="ipc-title-link-wrapper" href="/name/nm7654321/">Renée Example</a></main>'
+                '<script>setTimeout(() => document.querySelector("a").click(), 100)</script>',
+                '<main>Verification</main><script>location.href += "&_ssoLoop=1"</script>',
+            ))
             page.route(search_url(name), lambda route: route.fulfill(
-                content_type="text/html", body=f'<a href="{PROFILE}">Renée Example</a>'
-                '<a href="/name/nm7654321/">Renée Example</a>'
-                '<script>setTimeout(() => document.querySelector("a").click(), 100)</script>'))
+                content_type="text/html; charset=utf-8", body=next(searches)))
+            page.route(search_url(name) + "&_ssoLoop=1", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body=f'<main>{result}<a class="ipc-title-link-wrapper" href="/name/nm7654321/">Another Person</a></main>'))
             profiles = iter((HTML, """
                 <script type="application/ld+json">{"@type":"Article","mainEntity":
                 {"@type":"Person","name":"Renée Example"}}</script><main><h1>Renée Example</h1></main>
@@ -726,6 +854,26 @@ class FamousGopherTests(unittest.TestCase):
         self.assertNotIn("·", reopened.history.item(0).text())
         self.assertEqual(reopened.output.toPlainText(), "")
         self.assertTrue(reopened.visit.isEnabled())
+
+    def test_cancel_scan_restores_search_without_saving_or_starting_another_provider(self):
+        window = self.window
+        window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
+        window.hosts[WIKIDATA].setCheckState(Qt.Checked)
+        window.query.setText("Renée Example")
+        start = window.process.start
+        with patch.object(window.process, "start",
+                          side_effect=lambda executable, _: start(executable, ["-c", "import time; time.sleep(30)"])):
+            started = QSignalSpy(window.process.started)
+            stopped = QSignalSpy(window.process.finished)
+            window.visit.click()
+            self.assertTrue(started.count() or started.wait(5000))
+            self.assertTrue(window.cancel_scan_button.isVisible())
+            window.cancel_scan_button.click()
+            self.assertTrue(stopped.count() or stopped.wait(5000))
+        self.assertTrue(window.visit.isEnabled())
+        self.assertFalse(window.cancel_scan_button.isVisible())
+        self.assertEqual(window.query.text(), "Renée Example")
+        self.assertEqual(window.library.saved_people(), [])
 
     def test_directory_scans(self):
         from famousgopher.providers import BABEPEDIA, BIRTHDAYS, MODELS, PROVIDERS

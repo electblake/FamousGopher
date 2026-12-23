@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-from .api_providers import API_PROVIDERS
+from .api_providers import API_PROVIDERS, TMDB
 from .browser import browser_context, open_browser
 from .imdb_credits import find_records, import_credits
 from .library import IMDB, Library
@@ -19,10 +19,13 @@ def main():
             site, = extra
             person = PROVIDERS[site](context.pages[0], value)
         print(json.dumps(person))
-    elif action == "api-find":
-        print(json.dumps(API_PROVIDERS[location][0](value)))
-    elif action == "api-read":
-        print(json.dumps(API_PROVIDERS[location][1](value)))
+    elif action in {"api-find", "api-read"}:
+        operation = API_PROVIDERS[location][action == "api-read"]
+        if location == TMDB:
+            result = operation(value, sys.stdin.read())
+        else:
+            result = operation(value)
+        print(json.dumps(result))
     elif action == "find-credits":
         print(json.dumps(find_records(Path(location), value)))
     elif action == "add-credits":

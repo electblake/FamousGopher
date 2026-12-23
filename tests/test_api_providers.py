@@ -84,9 +84,8 @@ class TMDbTests(unittest.TestCase):
              "known_for": [{"media_type": "tv", "name": "Peaky Blinders"}]},
             {"id": 9999, "name": "Cillian Murphy", "known_for": []},
         ]}
-        with patch.dict("os.environ", {"FAMOUSGOPHER_TMDB_TOKEN": "test-token"}), patch.object(
-                sources, "urlopen", return_value=BytesIO(json.dumps(results).encode())) as fetch:
-            self.assertEqual(sources.tmdb_find("Cillian Murphy"), [
+        with patch.object(sources, "urlopen", return_value=BytesIO(json.dumps(results).encode())) as fetch:
+            self.assertEqual(sources.tmdb_find("Cillian Murphy", "test-token"), [
                 ("2037", "Cillian Murphy", "Acting, Peaky Blinders"), ("9999", "Cillian Murphy", ""),
             ])
         request = fetch.call_args.args[0]
@@ -108,8 +107,9 @@ class TMDbTests(unittest.TestCase):
                 "external_ids": {"imdb_id": "nm0614165", "instagram_id": "fixture"},
                 "combined_credits": {"cast": [tv, movie], "crew": [crew]}}
         with patch.object(sources, "tmdb_request", side_effect=[full, sparse]) as fetch:
-            first, second = (sources.tmdb_read("2037") for _ in range(2))
-        fetch.assert_called_with("person/2037", language="en-US", append_to_response="combined_credits,external_ids")
+            first, second = (sources.tmdb_read("2037", "test-token") for _ in range(2))
+        fetch.assert_called_with("person/2037", "test-token",
+                                 language="en-US", append_to_response="combined_credits,external_ids")
         self.assertEqual(first["url"], "https://www.themoviedb.org/person/2037")
         self.assertEqual(first["personal_details"], {
             "Birthplace": "Douglas, Cork, Ireland", "Department": "Acting",

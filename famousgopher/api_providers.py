@@ -1,6 +1,5 @@
 """Person search and collection through provider APIs."""
 import json
-from os import environ
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
@@ -217,18 +216,18 @@ def wikidata_read(person_id):
                    statements=statements)
 
 
-def tmdb_request(path, **params):
+def tmdb_request(path, token, **params):
     request = Request(f"https://api.themoviedb.org/3/{path}?{urlencode(params)}", headers={
         "User-Agent": AGENT,
         "Accept": "application/json",
-        "Authorization": f"Bearer {environ['FAMOUSGOPHER_TMDB_TOKEN']}",
+        "Authorization": f"Bearer {token}",
     })
     with urlopen(request, timeout=25) as response:
         return json.load(response)
 
 
-def tmdb_find(name):
-    data = tmdb_request("search/person", query=name, include_adult="true", language="en-US")
+def tmdb_find(name, token):
+    data = tmdb_request("search/person", token, query=name, include_adult="true", language="en-US")
     results = []
     for person in data["results"]:
         names = [credit[{"movie": "title", "tv": "name"}[credit["media_type"]]]
@@ -238,8 +237,8 @@ def tmdb_find(name):
     return results
 
 
-def tmdb_read(person_id):
-    data = tmdb_request(f"person/{int(person_id)}", language="en-US",
+def tmdb_read(person_id, token):
+    data = tmdb_request(f"person/{int(person_id)}", token, language="en-US",
                         append_to_response="combined_credits,external_ids")
     details = {label: data[key] for key, label in {
         "place_of_birth": "Birthplace", "known_for_department": "Department",

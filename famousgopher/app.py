@@ -1,5 +1,7 @@
 import argparse
 import json
+import os
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -7,16 +9,17 @@ from tempfile import TemporaryDirectory
 
 import qt_themes
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
-from PySide6.QtGui import QActionGroup, QIcon
+from PySide6.QtGui import QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QDockWidget, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
-    QTabWidget,
+    QTabBar, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
 from .api_providers import API_PROVIDERS, TMDB
+from .credentials import SessionCredentials, WindowsCredentials
 from .graph import GraphPanel
 from .library import Library
 from .paths import directories
@@ -25,6 +28,7 @@ from .person_links import PersonLinks
 from .profile_properties import ProfileProperties
 from .profile_review import ProfileReview
 from .profiles import BrowserProfiles, button, row
+from .provider_settings import TMDbSettings
 from .providers import PROVIDERS
 from .update_dialog import UpdateDialog
 from .updates import install_after_exit
@@ -48,15 +52,17 @@ class SessionSettings:
 
 
 class Window(QMainWindow):
-    def __init__(self, root, settings):
+    def __init__(self, root, settings, credentials=None):
         super().__init__()
         self.root = root
         self.settings = settings
+        self.credentials = credentials
         self.library = Library(root)
         self.search_person = None
         self.shown_person = None
         self.scan_target = None
         self.update_installer = None
+        self.scan_cancelled = False
         self.setWindowTitle("FamousGopher")
         icon = QIcon(str(APP_ICON.resolve(strict=True)))
         QApplication.instance().setWindowIcon(icon)
@@ -72,6 +78,14 @@ class Window(QMainWindow):
         self.workspace.addTab(search, "Search")
         self.graph = GraphPanel(self.library, self.settings)
         self.workspace.addTab(self.graph, "Graph")
+        self.active_workspace = search
+        self.workspace_history = [search]
+        self.provider_tabs = {}
+        self.workspace.setTabsClosable(True)
+        for index in range(2):
+            for side in (QTabBar.LeftSide, QTabBar.RightSide):
+                self.workspace.tabBar().setTabButton(index, side, None)
+        self.workspace.tabCloseRequested.connect(self.close_provider_settings)
         self.workspace.currentChanged.connect(self.workspace_changed)
         body = QVBoxLayout(search)
         self.query = QLineEdit()
@@ -126,6 +140,10 @@ class Window(QMainWindow):
         self.resizeDocks([self.providers_dock, self.people_dock], [380, 320], Qt.Horizontal)
         self.resizeDocks([self.people_dock, self.person_dock], [220, 390], Qt.Vertical)
         self.process = QProcess(self)
+        self.cancel_scan_button = button("Cancel scan", self.cancel_scan)
+        self.statusBar().addPermanentWidget(self.cancel_scan_button)
+        self.statusBar().hide()
+        self.process.started.connect(self.send_worker_input)
         self.process.readyReadStandardError.connect(self.show_stderr)
         self.process.finished.connect(self.finished)
         self.process.stateChanged.connect(self.refresh_controls)
@@ -164,6 +182,10 @@ class Window(QMainWindow):
             self.sites.setItem(index, 1, QTableWidgetItem())
             self.refresh_last_used(site)
         self.sites.itemChanged.connect(self.toggle_site)
+        self.sites.itemDoubleClicked.connect(self.provider_double_clicked)
+        open_settings = QShortcut(QKeySequence(Qt.Key_Return), self.sites)
+        open_settings.setContext(Qt.WidgetWithChildrenShortcut)
+        open_settings.activated.connect(self.open_selected_provider_settings)
         self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sites.customContextMenuRequested.connect(self.provider_menu)
         self.providers_dock = self.dock("Providers", "providers", self.sites, Qt.LeftDockWidgetArea)
@@ -193,11 +215,41 @@ class Window(QMainWindow):
         if index >= 0:
             site = self.sites.item(index, 0).data(Qt.UserRole)
             menu = QMenu(self.sites)
+            menu.addAction("Settings", lambda: self.open_provider_settings(site))
             menu.addAction("Open in Chrome",
                            lambda: self.run_worker("open", str(self.profiles.profile), f"https://{site}/"))
             if site == TMDB:
                 menu.addAction("About TMDB", self.about_tmdb)
             menu.exec(self.sites.viewport().mapToGlobal(point))
+
+    def provider_double_clicked(self, item):
+        if item.column() == 0:
+            self.open_provider_settings(item.data(Qt.UserRole))
+
+    def open_selected_provider_settings(self):
+        row_index = self.sites.currentRow()
+        if row_index >= 0:
+            self.open_provider_settings(self.sites.item(row_index, 0).data(Qt.UserRole))
+
+    def open_provider_settings(self, provider):
+        if provider not in self.provider_tabs:
+            panel = TMDbSettings(self.credentials) if provider == TMDB else QWidget()
+            self.provider_tabs[provider] = panel
+            self.workspace.addTab(panel, f"{self.hosts[provider].text()} Settings")
+        self.workspace.setCurrentWidget(self.provider_tabs[provider])
+
+    def close_provider_settings(self, index):
+        panel = self.workspace.widget(index)
+        for provider, page in self.provider_tabs.items():
+            if page is panel:
+                if self.workspace.currentWidget() is panel:
+                    previous = self.workspace_history[-2]
+                    self.workspace.setCurrentWidget(previous)
+                self.workspace_history.remove(panel)
+                self.workspace.removeTab(index)
+                del self.provider_tabs[provider]
+                panel.deleteLater()
+                return
 
     def about_tmdb(self):
         dialog = QDialog(self)
@@ -361,7 +413,17 @@ class Window(QMainWindow):
         self.show_person(focus[1] if focus is not None and focus[0] == "person" else None)
 
     def workspace_changed(self, index):
-        in_graph = self.workspace.widget(index) is self.graph
+        current = self.workspace.widget(index)
+        if current is self.active_workspace:
+            return
+        was_in_graph = self.active_workspace is self.graph
+        self.active_workspace = current
+        if current in self.workspace_history:
+            self.workspace_history.remove(current)
+        self.workspace_history.append(current)
+        in_graph = current is self.graph
+        if was_in_graph == in_graph:
+            return
         for dock in self.extraction_docks:
             if in_graph:
                 self.extraction_visibility[dock] = not dock.isHidden()
@@ -431,7 +493,11 @@ class Window(QMainWindow):
         return None
 
     def refresh_controls(self):
-        idle = self.process.state() == QProcess.NotRunning
+        state = self.process.state()
+        idle = state == QProcess.NotRunning
+        self.cancel_scan_button.setVisible(
+            state == QProcess.Running and self.action != "open" and not self.scan_cancelled
+        )
         self.update_action.setEnabled(idle and not self.graph.extraction.is_busy())
         self.profiles.setEnabled(idle)
         self.sites.setEnabled(idle)
@@ -463,6 +529,14 @@ class Window(QMainWindow):
 
     def run_worker(self, action, profile, value, *sites):
         self.action = action
+        self.scan_cancelled = False
+        self.worker_input = None
+        if profile == TMDB and action in {"api-find", "api-read"}:
+            token = self.credentials.read() if self.credentials is not None else None
+            if token is None:
+                self.open_provider_settings(TMDB)
+                return
+            self.worker_input = token.encode("utf-8")
         self.statusBar().show()
         message = {
             "open": "Chrome session open",
@@ -474,6 +548,23 @@ class Window(QMainWindow):
         self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker",
                                             action, profile, value, *sites])
 
+    def send_worker_input(self):
+        if self.worker_input is not None:
+            self.process.write(self.worker_input)
+            self.worker_input = None
+        self.process.closeWriteChannel()
+
+    def cancel_scan(self):
+        self.scan_cancelled = True
+        self.cancel_scan_button.hide()
+        if sys.platform == "win32":
+            # QProcess is attached to the venv launcher. Stop its worker and browser descendants too.
+            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(self.process.processId()), "/T", "/F"],
+                           check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            self.process.kill()
+
     def show_stderr(self):
         if self.workspace.currentWidget() is self.graph:
             self.extraction_visibility[self.activity] = True
@@ -484,6 +575,8 @@ class Window(QMainWindow):
     def finished(self, code, status):
         self.statusBar().clearMessage()
         self.statusBar().hide()
+        if self.scan_cancelled:
+            return
         if self.action == "api-find" and code == 0:
             results = json.loads(bytes(self.process.readAllStandardOutput()))
             self.choose_result(results)
@@ -528,8 +621,8 @@ class Window(QMainWindow):
         super().closeEvent(event)
 
 
-def run_window(app, root, settings):
-    window = Window(root, settings)
+def run_window(app, root, settings, credentials):
+    window = Window(root, settings, credentials)
     window.show()
     return app.exec(), window.update_installer
 
@@ -547,10 +640,11 @@ def main():
     app = QApplication([sys.argv[0], *qt_args])
     if options.no_profile:
         with TemporaryDirectory(prefix="FamousGopher-") as folder:
-            exit_code, installer = run_window(app, Path(folder), SessionSettings())
+            exit_code, installer = run_window(app, Path(folder), SessionSettings(), SessionCredentials())
     else:
         settings = QSettings(str(directories.user_config_path / "settings.ini"), QSettings.IniFormat)
-        exit_code, installer = run_window(app, directories.user_data_path, settings)
+        credentials = WindowsCredentials() if sys.platform == "win32" else None
+        exit_code, installer = run_window(app, directories.user_data_path, settings, credentials)
     if installer is not None:
         install_after_exit(installer)
     sys.exit(exit_code)
