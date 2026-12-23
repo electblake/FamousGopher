@@ -125,6 +125,8 @@ class ProfileReview(QDialog):
                 label = sources
             else:
                 label = f"{row['provider']} ({row['source_id']})\n{row['scanned_at']}"
+            if row["statement"] and (section := json.loads(row["statement"]).get("source_section")):
+                label = f"{label}\n{section}"
             if row["value"] != candidate["value"]:
                 label = f"{label}\n{value}"
             record = QListWidgetItem(label, self.sources)

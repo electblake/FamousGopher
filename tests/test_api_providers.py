@@ -3,7 +3,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from famousgopher import api_providers as sources
 from famousgopher.library import Library
@@ -36,12 +36,14 @@ class WikimediaTests(unittest.TestCase):
             ])
         article = {"title": "Alex Example", "pageid": 1, "fullurl": "https://en.wikipedia.org/wiki/Alex_Example",
                    "extract": "A brief biography."}
+        page = Mock()
         with patch.object(sources, "mediawiki", return_value={"query": {"pages": [article]}}), patch.object(
-                sources, "browser_context"), patch.object(sources, "article_fields", return_value={
+                sources, "article_fields", return_value={
                     "born": {"date": "1980-01-01", "place": "Toronto", "text": "1 January 1980"},
                     "nationality": "Canadian", "citizenship": "French", "website": ["https://example.org/"],
                 }):
-            profile = sources.wikipedia_read("1")
+            profile = sources.wikipedia_read("1", page)
+        page.goto.assert_called_once_with(article["fullurl"], wait_until="domcontentloaded")
         self.assertEqual(profile["id"], "1")
         self.assertEqual(profile["facts"]["birthDate"], "1980-01-01")
         self.assertEqual(profile["personal_details"], {

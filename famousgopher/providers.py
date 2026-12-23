@@ -2,15 +2,18 @@
 import json
 import re
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PySide6.QtCore import QLocale
 
 from . import imdb
+from .evidence import normalized
 
 BIRTHDAYS = "www.famousbirthdays.com"
 BABEPEDIA = "www.babepedia.com"
 MODELS = "models.com"
+BODYSIZEX = "bodysizex.com"
+CELEBRITY_INSIDE = "celebrityinside.com"
 WAIT = 180_000
 UNPUBLISHED = {"", "-", "n/a", "unknown", "not specified"}
 AUGMENTATION = {"real/natural": False, "fake/enhanced": True}
@@ -233,9 +236,146 @@ def read_models(page):
     return person
 
 
+MEASUREMENT_FIELDS = {
+    "height": ("performer", "height_cm"),
+    "weight": ("performer", "weight"),
+    "body measurements": ("performer", "measurements"),
+    "race / ethnicity": ("performer", "ethnicity"),
+    "race/ethnicity": ("performer", "ethnicity"),
+    "eye color": ("performer", "eye_color"),
+    "hair color": ("performer", "hair_color"),
+    "skin color": ("performer", "skin_color"),
+    "date of birth": ("facts", "birthDate"),
+    "occupation": ("facts", "jobTitle"),
+    "nicknames": ("performer", "alias_list"),
+    "complete name": ("personal_details", "Full name"),
+    "birth name": ("personal_details", "Birth name"),
+    "birthplace": ("personal_details", "Birthplace"),
+    "nationality": ("personal_details", "Nationality"),
+    "bra size": ("personal_details", "Bra size"),
+    "cup size": ("personal_details", "Cup size"),
+    "breast/bust size": ("personal_details", "Bust"),
+    "waist size": ("personal_details", "Waist"),
+    "hips size": ("personal_details", "Hips"),
+    "dress size": ("personal_details", "Dress size"),
+    "shoe (feet) size": ("personal_details", "Shoe size"),
+    "shoe size": ("personal_details", "Shoe size"),
+    "build": ("personal_details", "Build"),
+    "chest size": ("personal_details", "Chest"),
+    "biceps": ("personal_details", "Biceps"),
+    "penis length": ("performer", "penis_length"),
+}
+MEASUREMENT_PLACEHOLDERS = UNPUBLISHED | {"–", "—"}
+METRIC_MEASUREMENT = re.compile(r"\b\d+(?:\.\d+)?\s*(?:cm|kg)\b", re.IGNORECASE)
+BODY_HEIGHT = re.compile(r"\b\d+\s+feet\s+\d+(?:\.\d+|[¼½¾])?\s+inches?\b", re.IGNORECASE)
+BODY_WEIGHT = re.compile(r"\b\d+(?:\.\d+)?\s+(?:kilograms?|pounds?)\b", re.IGNORECASE)
+SHOE_SIZE = re.compile(r"(?:US (\d+(?:\.\d+)?)|(\d+(?:\.\d+)?) \(US\))", re.IGNORECASE)
+
+
+def measurement_search(page, host, name, results):
+    page.goto(f"https://{host}/?{urlencode({'s': name})}", wait_until="domcontentloaded")
+    urls = set(page.locator(results).evaluate_all("links => links.map(link => link.href)"))
+    page.wait_for_url(lambda url: url in urls, wait_until="domcontentloaded", timeout=WAIT)
+
+
+def measurement_profile(url, source_id, name, rows):
+    targets = {"personal_details": {}, "performer": {}, "facts": {}}
+    statements = []
+    for source_section, label, value, original in rows:
+        key = label.casefold()
+        if key not in MEASUREMENT_FIELDS or value.casefold() in MEASUREMENT_PLACEHOLDERS:
+            continue
+        section, field = MEASUREMENT_FIELDS[key]
+        if field in {"height_cm", "weight", "penis_length", "Bust", "Waist", "Hips", "Chest", "Biceps"} and (
+            metric := METRIC_MEASUREMENT.search(value)
+        ):
+            value = metric[0]
+        if field == "Shoe size" and (size := SHOE_SIZE.fullmatch(value)):
+            value = f"{next(number for number in size.groups() if number)} US"
+        if field == "birthDate":
+            value = normalized(field, value)
+        if field in {"jobTitle", "alias_list"}:
+            value = [item.strip() for item in value.split(",") if item.strip()]
+        targets[section].setdefault(field, value)
+        statements.append({"section": section, "field": field, "value": value,
+                           "statement": {"source_section": source_section, "text": original}})
+    person = record(url, name, targets["personal_details"], targets["facts"], [])
+    person.update(id=source_id, performer=targets["performer"], source_statements=statements)
+    return person
+
+
+def bodysizex(page, name):
+    measurement_search(page, BODYSIZEX, name, "article h2.post-title a[href]")
+    title = page.locator("h1.post-title").inner_text(timeout=WAIT).strip()
+    article = page.locator("article.post")
+    article_id = re.search(r"\bpost-(\d+)\b", article.get_attribute("class"))[1]
+    rows = article.locator(".wp-block-heading, figure.wp-block-table tr").evaluate_all("""nodes => {
+        let section;
+        const rows = [];
+        for (const node of nodes) {
+            if (node.tagName !== 'TR') {
+                section = node.innerText.trim();
+                continue;
+            }
+            const [label, value] = Array.from(node.cells, cell => cell.innerText.trim());
+            rows.push([section, label, value, {[label]: value}]);
+        }
+        return rows;
+    }""")
+    url = page.locator('link[rel="canonical"]').get_attribute("href")
+    return measurement_profile(url, f"{BODYSIZEX}-{article_id}", title, rows)
+
+
+def celebrity_inside(page, name):
+    measurement_search(page, CELEBRITY_INSIDE, name, 'h2 a[href*="/body-measurements/"]')
+    blocks = page.locator("article .entry > p, article .entry > ul").evaluate_all("""nodes => nodes
+        .map(node => ({heading: node.matches('p') && node.querySelector('strong')?.innerText.trim(),
+                       text: node.innerText.trim(),
+                       items: Array.from(node.querySelectorAll(':scope > li'), item => item.innerText.trim())}))
+    """)
+    section = ""
+    title = next(block["heading"].removesuffix(" Personal Details:") for block in blocks
+                 if block["heading"] and block["heading"].endswith(" Personal Details:"))
+    rows = []
+    prose = []
+    equivalents = {}
+    for block in blocks:
+        if block["heading"] and block["heading"].endswith(":"):
+            section = block["heading"].removeprefix(f"{title} ").removesuffix(":")
+            continue
+        if section not in {"Summary", "Personal Details", "Body Measurements"}:
+            continue
+        fields = dict((label.strip(), value.strip()) for text in block["items"]
+                      for label, separator, value in [text.partition(":")] if separator)
+        for label, value in fields.items():
+            rows.append((section, label, value, {label: value}))
+        for field, labels in (("Height", ("Height in Centimeters", "Height in Feet")),
+                              ("Weight", ("Weight in Kilograms", "Weight in Pounds"))):
+            reports = {label: fields[label] for label in labels if label in fields}
+            if reports:
+                preferred = next(iter(reports.values()))
+                rows.append((section, field, preferred, reports))
+                for spelling in reports.values():
+                    equivalents[section, field, spelling.casefold()] = preferred
+        if section == "Body Measurements" and not block["items"]:
+            if height := BODY_HEIGHT.search(block["text"]):
+                prose.append((section, "Height", height[0], height[0]))
+            if weight := BODY_WEIGHT.search(block["text"]):
+                value = re.sub(r"\s+kilograms?$", " kg", weight[0], flags=re.IGNORECASE)
+                prose.append((section, "Weight", value, weight[0]))
+    for section, field, value, original in prose:
+        rows.append((section, field, equivalents.get((section, field, value.casefold()), value), original))
+    url = page.locator('link[rel="canonical"]').get_attribute("href")
+    shortlink = page.locator('link[rel="shortlink"]').get_attribute("href")
+    article_id, = parse_qs(urlsplit(shortlink).query)["p"]
+    return measurement_profile(url, f"{CELEBRITY_INSIDE}-{article_id}", title, rows)
+
+
 PROVIDERS = {
     "www.imdb.com": imdb.scan,
     BIRTHDAYS: famous_birthdays,
     BABEPEDIA: babepedia,
     MODELS: models,
+    BODYSIZEX: bodysizex,
+    CELEBRITY_INSIDE: celebrity_inside,
 }

@@ -46,9 +46,12 @@ class BrowserProfiles(QDockWidget):
         self.sessions.setEditTriggers(QListWidget.DoubleClicked | QListWidget.EditKeyPressed)
         self.sessions.currentItemChanged.connect(self.select_profile)
         self.sessions.itemChanged.connect(self.rename_session)
-        layout.addLayout(row(button("Add…", self.add_session),
+        add = button("Add…", self.add_session)
+        delete = button("Delete", self.delete_session)
+        layout.addLayout(row(add,
                              button("Open Chrome", lambda: self.open_requested.emit(str(self.profile))),
-                             button("Delete", self.delete_session)))
+                             delete))
+        self.profile_editors = (self.path, browse, self.sessions, add, delete)
         layout.addWidget(self.sessions)
         self.setWidget(panel)
         self.base = Path(self.path.text())
@@ -58,6 +61,10 @@ class BrowserProfiles(QDockWidget):
     @property
     def profile(self):
         return self.base / self.sessions.currentItem().data(Qt.UserRole)
+
+    def set_profile_editing(self, enabled):
+        for widget in self.profile_editors:
+            widget.setEnabled(enabled)
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.base)))

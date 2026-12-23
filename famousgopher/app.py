@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .api_providers import API_PROVIDERS, TMDB
+from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA
+from .browser import BrowserSession
 from .credentials import SessionCredentials, WindowsCredentials
 from .graph import GraphPanel
 from .library import Library
@@ -140,6 +141,8 @@ class Window(QMainWindow):
         self.resizeDocks([self.providers_dock, self.people_dock], [380, 320], Qt.Horizontal)
         self.resizeDocks([self.people_dock, self.person_dock], [220, 390], Qt.Vertical)
         self.process = QProcess(self)
+        self.browser = BrowserSession(self)
+        self.browser_command = None
         self.cancel_scan_button = button("Cancel scan", self.cancel_scan)
         self.statusBar().addPermanentWidget(self.cancel_scan_button)
         self.statusBar().hide()
@@ -147,6 +150,10 @@ class Window(QMainWindow):
         self.process.readyReadStandardError.connect(self.show_stderr)
         self.process.finished.connect(self.finished)
         self.process.stateChanged.connect(self.refresh_controls)
+        self.browser.ready.connect(self.start_browser_worker)
+        self.browser.finished.connect(self.browser_finished)
+        self.browser.errorOccurred.connect(self.browser_error)
+        self.browser.stateChanged.connect(self.refresh_controls)
         self.graph.extraction.process.stateChanged.connect(self.refresh_controls)
         self.populate_history()
         self.clear()
@@ -494,12 +501,13 @@ class Window(QMainWindow):
 
     def refresh_controls(self):
         state = self.process.state()
-        idle = state == QProcess.NotRunning
+        idle = state == QProcess.NotRunning and self.browser_command is None
         self.cancel_scan_button.setVisible(
             state == QProcess.Running and self.action != "open" and not self.scan_cancelled
         )
         self.update_action.setEnabled(idle and not self.graph.extraction.is_busy())
         self.profiles.setEnabled(idle)
+        self.profiles.set_profile_editing(self.browser.state() == QProcess.NotRunning)
         self.sites.setEnabled(idle)
         self.visit.setEnabled(idle and bool(self.selected_sites())
                               and bool(self.query.text().strip()))
@@ -539,14 +547,46 @@ class Window(QMainWindow):
             self.worker_input = token.encode("utf-8")
         self.statusBar().show()
         message = {
-            "open": "Chrome session open",
+            "open": "Opening Chrome…",
             "scan": "Choose a person in Chrome",
             "api-find": "Searching profiles…",
             "api-read": "Reading profile…",
         }[action]
         self.statusBar().showMessage(message)
-        self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker",
-                                            action, profile, value, *sites])
+        if action in {"open", "scan"} or (action == "api-read" and profile == WIKIPEDIA):
+            self.browser_command = action, profile, value, sites
+            if self.browser.endpoint is None:
+                self.statusBar().showMessage("Starting Chrome…")
+                browser_profile = Path(profile) if action in {"open", "scan"} else self.profiles.profile
+                self.browser.launch(browser_profile)
+            else:
+                self.start_browser_worker(self.browser.endpoint)
+        else:
+            self.start_worker(action, profile, value, *sites)
+
+    def start_worker(self, *arguments):
+        self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker", *arguments])
+
+    def start_browser_worker(self, endpoint):
+        action, profile, value, sites = self.browser_command
+        self.browser_command = None
+        if action in {"open", "scan"}:
+            self.statusBar().showMessage("Choose a person in Chrome" if action == "scan" else "Opening Chrome…")
+            self.start_worker(action, endpoint, value, *sites)
+        else:
+            self.statusBar().showMessage("Reading profile…")
+            self.start_worker(action, profile, value, endpoint)
+
+    def browser_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.browser_finished()
+
+    def browser_finished(self, *_):
+        if self.browser_command is not None:
+            self.browser_command = None
+            self.append_output(self.browser.startup.decode("utf-8") or self.browser.errorString())
+            self.statusBar().hide()
+        self.refresh_controls()
 
     def send_worker_input(self):
         if self.worker_input is not None:
@@ -558,7 +598,7 @@ class Window(QMainWindow):
         self.scan_cancelled = True
         self.cancel_scan_button.hide()
         if sys.platform == "win32":
-            # QProcess is attached to the venv launcher. Stop its worker and browser descendants too.
+            # Stop the venv launcher and worker while the shared Chrome process stays open.
             taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
             subprocess.run([str(taskkill), "/PID", str(self.process.processId()), "/T", "/F"],
                            check=True, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -566,11 +606,14 @@ class Window(QMainWindow):
             self.process.kill()
 
     def show_stderr(self):
+        self.append_output(bytes(self.process.readAllStandardError()).decode("utf-8"))
+
+    def append_output(self, text):
         if self.workspace.currentWidget() is self.graph:
             self.extraction_visibility[self.activity] = True
         else:
             self.activity.show()
-        self.output.appendPlainText(bytes(self.process.readAllStandardError()).decode("utf-8"))
+        self.output.appendPlainText(text)
 
     def finished(self, code, status):
         self.statusBar().clearMessage()
@@ -608,10 +651,14 @@ class Window(QMainWindow):
         if self.graph.extraction.is_busy():
             event.ignore()
             return
-        if self.process.state() != QProcess.NotRunning:
+        if self.process.state() != QProcess.NotRunning or self.browser_command is not None:
             event.ignore()
-            self.statusBar().showMessage("Close the Chrome session before exiting.")
             return
+        if self.browser.state() != QProcess.NotRunning:
+            self.browser.terminate()
+            if not self.browser.waitForFinished(5000):
+                event.ignore()
+                return
         in_graph = self.workspace.currentWidget() is self.graph
         for dock in self.extraction_docks:
             visible = self.extraction_visibility[dock] if in_graph else not dock.isHidden()

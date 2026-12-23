@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added closable provider settings tabs.
 - Added TMDB token setup in Windows Credential Manager and a link to TMDB’s API settings.
 - Added a Cancel scan button that restores Search controls.
+- Added BodySizeX and Celebrity Inside for published measurements and profile details, with source sections in review.
+
+### Changed
+
+- Reused the active browser profile's Chrome session across browser scans and Open Chrome.
 
 ### Fixed
 

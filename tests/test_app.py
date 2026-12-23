@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QLi
 
 from famousgopher.api_providers import TMDB, WIKIDATA
 from famousgopher.app import Window
-from famousgopher.browser import browser_context
+from famousgopher.browser import browser_context, browser_page
 from famousgopher.credentials import WindowsCredentials
 from famousgopher.imdb import scan, search_url
 from famousgopher.person_choice import PersonChoice
@@ -508,6 +508,7 @@ main()
 
     def test_scan_finishes_on_graph_without_replacing_search_input(self):
         window = self.window
+        window.browser.endpoint = "ws://127.0.0.1:1/devtools/browser/test"
         query = "  Renee Example  "
         person = {
             "id": "nm1234567", "name": "Renée Example", "url": PROFILE,
@@ -855,8 +856,39 @@ main()
         self.assertEqual(reopened.output.toPlainText(), "")
         self.assertTrue(reopened.visit.isEnabled())
 
+    def test_open_chrome_reuses_the_active_browser_profile_and_tab(self):
+        window = self.window
+        start = window.browser.start
+        finished = QSignalSpy(window.process.finished)
+
+        def close_chrome():
+            if window.browser.endpoint is not None:
+                with browser_page(window.browser.endpoint) as page:
+                    page.context.new_cdp_session(page).send("Browser.close")
+                self.assertTrue(window.browser.waitForFinished(10000))
+
+        self.addCleanup(close_chrome)
+        with patch.object(window.browser, "start", side_effect=lambda executable, args: start(
+                executable, ["--headless", *args])) as launch:
+            window.run_worker("open", str(window.profiles.profile), "data:text/html,<title>Profile session</title>")
+            self.assertTrue(finished.wait(15000), window.output.toPlainText())
+            self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+            endpoint = window.browser.endpoint
+            process_id = window.browser.processId()
+
+            window.profiles.open_requested.emit(str(window.profiles.profile))
+            self.assertTrue(finished.wait(10000), window.output.toPlainText())
+            self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertEqual(window.browser.processId(), process_id)
+        self.assertEqual(window.browser.endpoint, endpoint)
+        self.assertEqual(launch.call_count, 1)
+        with browser_page(endpoint) as page:
+            self.assertEqual(page.title(), "Profile session")
+            self.assertEqual(len(page.context.pages), 1)
+
     def test_cancel_scan_restores_search_without_saving_or_starting_another_provider(self):
         window = self.window
+        window.browser.endpoint = "ws://127.0.0.1:1/devtools/browser/test"
         window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
         window.hosts[WIKIDATA].setCheckState(Qt.Checked)
         window.query.setText("Renée Example")
@@ -875,10 +907,69 @@ main()
         self.assertEqual(window.query.text(), "Renée Example")
         self.assertEqual(window.library.saved_people(), [])
 
+    def test_measurement_scans_keep_source_sections_and_selected_values(self):
+        from famousgopher.providers import BODYSIZEX, CELEBRITY_INSIDE, PROVIDERS
+
+        def link_profile():
+            dialog = QApplication.activeModalWidget()
+            dialog.results.setCurrentRow(0)
+            dialog.choose.click()
+
+        with browser_context(self.root, headless=True) as browser:
+            page = browser.pages[0]
+            for host, path, html in (
+                (BODYSIZEX, "/example/", """
+                    <h1 class="post-title">Example Person</h1>
+                    <article class="post post-12">
+                    <h3 class="wp-block-heading">Height and Weight</h3>
+                    <figure class="wp-block-table"><table>
+                    <tr><th>Height</th><td>5 ft 7 in / 170 cm</td></tr>
+                    <tr><th>Dress Size</th><td>&ndash;</td></tr>
+                    </table></figure></article>"""),
+                (CELEBRITY_INSIDE, "/body-measurements/actress/example/", """
+                    <link rel="shortlink" href="https://celebrityinside.com/?p=42">
+                    <article><div class="entry">
+                    <p><strong>Summary:</strong></p><ul><li>Height: 170 cm</li></ul>
+                    <p><strong>Example Person Personal Details:</strong></p><ul><li>Occupation: Actor</li></ul>
+                    <p><strong>Example Person Body Measurements:</strong></p>
+                    <p>Standing at 5 feet 7&frac14; inches and weighing 56 kilograms.</p>
+                    <ul><li>Height in Feet: 5 feet 7&frac14; inches</li><li>Height in Centimeters: 171 cm</li>
+                    <li>Weight in Kilograms: 52 kg</li><li>Weight in Pounds: 115 lbs</li>
+                    <li>Cup Size: B</li><li>Shoe Size: US 8</li></ul></div></article>"""),
+            ):
+                url = f"https://{host}{path}"
+                page.route(f"https://{host}/?s=Example+Person", lambda route: route.fulfill(
+                    content_type="text/html", body=f'<article><h2 class="post-title"><a href="{url}">Example Person'
+                    '</a></h2></article><script>setTimeout(() => document.querySelector("a").click(), 300)</script>'))
+                page.route(url, lambda route: route.fulfill(
+                    content_type="text/html", body=f'<link rel="canonical" href="{url}">{html}'))
+                person = PROVIDERS[host](page, "Example Person")
+                if host == BODYSIZEX:
+                    self.assertEqual(person["personal_details"], {})
+                    person_id = self.window.save_scan(person)
+                    self.window.library.choose_value(person_id, "performer", "height_cm", "170 cm")
+                    self.window.scan_target = person_id
+                else:
+                    self.assertEqual(person["personal_details"], {"Cup size": "B", "Shoe size": "8 US"})
+                    QTimer.singleShot(0, link_profile)
+                    self.assertEqual(self.window.save_scan(person), person_id)
+                    self.assertEqual(self.window.save_scan(person), person_id)
+
+        library = self.window.library
+        self.assertEqual(library.person(person_id)["performer"]["height_cm"], "170 cm")
+        evidence = library.profile_evidence(person_id)
+        height = evidence["performer", "height_cm"]
+        self.assertEqual({candidate["value"] for candidate in height.values()}, {"170 cm", "171 cm"})
+        self.assertEqual({candidate["value"] for candidate in evidence["performer", "weight"].values()},
+                         {"52 kg", "56 kg"})
+        reports = height[json.dumps("171 cm")]["sources"]
+        self.assertEqual({json.loads(row["statement"])["source_section"] for row in reports}, {"Body Measurements"})
+        self.assertTrue(any("Height in Feet" in json.loads(row["statement"])["text"] for row in reports))
+
     def test_directory_scans(self):
         from famousgopher.providers import BABEPEDIA, BIRTHDAYS, MODELS, PROVIDERS
 
-        self.assertEqual(self.window.sites.rowCount(), 7)
+        self.assertEqual(self.window.sites.rowCount(), 9)
         self.assertNotIn("www.freeones.com", self.window.hosts)
         self.assertEqual(self.window.sites.verticalScrollBar().maximum(), 0)
         self.window.hosts["www.imdb.com"].setCheckState(Qt.Unchecked)

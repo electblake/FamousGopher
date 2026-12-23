@@ -36,7 +36,7 @@ The documented person endpoints do not publish citizenship, ethnicity, skin, hai
 
 TMDB attribution is available from **About TMDB** in the provider row’s context menu. [TMDB logo by Travis Bell](https://commons.wikimedia.org/wiki/File:Tmdb.new.logo.svg), used unmodified under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
-Select a browser profile to activate it. Double-click to rename. Close the profile's Chrome window before searching. Deleting a session removes its Chrome data after confirmation.
+Select a browser profile to activate it. Double-click to rename. Browser scans and **Open Chrome** reuse the same Chrome window and profile. Close that window to switch profiles. Deleting a session removes its Chrome data after confirmation.
 
 ## Screen credits
 

@@ -2,12 +2,8 @@
 import json
 from datetime import UTC, datetime
 from itertools import batched
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
-
-from .browser import browser_context
 
 WIKIPEDIA = "en.wikipedia.org"
 WIKIDATA = "www.wikidata.org"
@@ -100,14 +96,12 @@ def article_fields(page):
     }""", list(WIKI_PERFORMER))
 
 
-def wikipedia_read(person_id):
+def wikipedia_read(person_id, page):
     data, = mediawiki(WIKIPEDIA, action="query", pageids=person_id, prop="info|extracts",
                      inprop="url", exintro=1, explaintext=1)["query"]["pages"]
-    with TemporaryDirectory() as folder, browser_context(Path(folder), headless=True) as context:
-        page = context.pages[0]
-        page.goto(data["fullurl"], wait_until="domcontentloaded")
-        page.locator("main").wait_for()
-        fields = article_fields(page)
+    page.goto(data["fullurl"], wait_until="domcontentloaded")
+    page.locator("main").wait_for()
+    fields = article_fields(page)
     facts = {"description": data["extract"].strip()} if data.get("extract") else {}
     details = {label: fields[key] for key, label in {
         "birth name": "Birth name", "nationality": "Nationality", "citizenship": "Citizenship",
