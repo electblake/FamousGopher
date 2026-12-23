@@ -96,8 +96,7 @@ class Window(QMainWindow):
         self.person_dock = self.dock("Profile", "person", person_panel, Qt.RightDockWidgetArea)
         self.graph.view.focused.connect(self.graph_focused)
         self.splitDockWidget(self.people_dock, self.person_dock, Qt.Vertical)
-        self.output = QPlainTextEdit(readOnly=True)
-        self.activity = self.dock("Activity", "activity", self.output, Qt.BottomDockWidgetArea)
+        self.activity_panel()
         self.extraction_docks = (self.providers_dock, self.profiles, self.activity)
         self.extraction_visibility = {
             dock: settings.value(f"view/{dock.objectName()}", dock is not self.activity, type=bool)
@@ -146,6 +145,26 @@ class Window(QMainWindow):
         self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sites.customContextMenuRequested.connect(self.provider_menu)
         self.providers_dock = self.dock("Providers", "providers", self.sites, Qt.LeftDockWidgetArea)
+
+    def activity_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        self.output = QPlainTextEdit(readOnly=True)
+        copy_output = button("Copy", lambda: QApplication.clipboard().setText(self.output.toPlainText()))
+        clear_output = button("Clear", self.output.clear)
+        actions = row(copy_output, clear_output)
+        actions.addStretch()
+        layout.addLayout(actions)
+        layout.addWidget(self.output)
+
+        def refresh_actions():
+            has_output = not self.output.document().isEmpty()
+            copy_output.setEnabled(has_output)
+            clear_output.setEnabled(has_output)
+
+        self.output.textChanged.connect(refresh_actions)
+        refresh_actions()
+        self.activity = self.dock("Activity", "activity", panel, Qt.BottomDockWidgetArea)
 
     def provider_menu(self, point):
         index = self.sites.rowAt(point.y())

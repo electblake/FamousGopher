@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added controls to copy and clear the Activity log.
+
 ## [0.13.1] - 2026-12-22
 
 ### Fixed
