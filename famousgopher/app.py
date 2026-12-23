@@ -415,7 +415,13 @@ class Window(QMainWindow):
     def run_worker(self, action, profile, value, *sites):
         self.action = action
         self.statusBar().show()
-        self.statusBar().showMessage("Chrome session open" if action == "open" else "Searching profiles…")
+        message = {
+            "open": "Chrome session open",
+            "scan": "Choose a person in Chrome",
+            "api-find": "Searching profiles…",
+            "api-read": "Reading profile…",
+        }[action]
+        self.statusBar().showMessage(message)
         self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker",
                                             action, profile, value, *sites])
 
