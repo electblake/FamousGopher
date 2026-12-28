@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-28
+
+### Added
+
+- Added Clear Graph to empty the view and start again from selected records.
+- Added node menu actions for searching, managing person links, opening title sources, and focusing nodes.
+
+### Changed
+
+- Distinguished people, movies, and TV shows by node shape and color.
+
+### Fixed
+
+- Hid nodes that lose their last connection when a related node is removed from Graph.
+
 ## [0.20.0] - 2026-12-28
 
 ### Added
