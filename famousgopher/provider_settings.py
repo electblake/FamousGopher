@@ -1,7 +1,7 @@
 """Settings controls for providers that have configuration."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QWidget
+from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPushButton, QWidget
 
 from .profiles import button, row
 
@@ -19,15 +19,17 @@ class TMDbSettings(QWidget):
             return
 
         self.token = QLineEdit()
-        self.token.setEchoMode(QLineEdit.Password)
         self.token.setMaximumWidth(340)
+        self.visibility = QPushButton("Hide token")
+        self.visibility.setCheckable(True)
+        self.visibility.toggled.connect(self.set_token_hidden)
         label = QLabel("API Read Access Token")
         label.setBuddy(self.token)
         link = QLabel(f'<a href="{TMDB_API_SETTINGS}">Get API Key</a>')
         link.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
         link.setFocusPolicy(Qt.StrongFocus)
         link.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
-        form.addRow(label, row(self.token, link))
+        form.addRow(label, row(self.token, self.visibility, link))
         self.save_button = button("Save", self.save)
         self.remove_button = button("Remove", self.remove)
         actions = row(self.save_button, self.remove_button)
@@ -38,14 +40,18 @@ class TMDbSettings(QWidget):
         self.refresh()
 
     def refresh_save(self):
-        self.save_button.setEnabled(bool(self.token.text().strip()))
+        value = self.token.text().strip()
+        self.save_button.setEnabled(bool(value) and value != self.saved_token)
 
     def refresh(self):
-        saved = self.credentials.read() is not None
-        self.token.clear()
-        self.token.setPlaceholderText("Saved" if saved else "")
-        self.remove_button.setEnabled(saved)
+        self.saved_token = self.credentials.read()
+        self.token.setText(self.saved_token or "")
+        self.remove_button.setEnabled(self.saved_token is not None)
         self.refresh_save()
+
+    def set_token_hidden(self, hidden):
+        self.token.setEchoMode(QLineEdit.Password if hidden else QLineEdit.Normal)
+        self.visibility.setText("Show token" if hidden else "Hide token")
 
     def save(self):
         self.credentials.save(self.token.text().strip())

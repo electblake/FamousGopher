@@ -6,13 +6,14 @@ import sys
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 import qt_themes
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QDockWidget, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QApplication, QDialog, QDialogButtonBox, QDockWidget, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QTableWidget, QTableWidgetItem,
     QTabBar, QTabWidget,
     QVBoxLayout, QWidget,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA
 from .browser import BrowserSession
 from .credentials import SessionCredentials, WindowsCredentials
-from .graph import GraphPanel
+from .graph import GraphPanel, describe
 from .library import Library
 from .paths import directories
 from .person_choice import PersonChoice, person_labels
@@ -64,6 +65,7 @@ class Window(QMainWindow):
         self.scan_target = None
         self.update_installer = None
         self.scan_cancelled = False
+        self.browser_worker = False
         self.setWindowTitle("FamousGopher")
         icon = QIcon(str(APP_ICON.resolve(strict=True)))
         QApplication.instance().setWindowIcon(icon)
@@ -77,7 +79,8 @@ class Window(QMainWindow):
         self.setCentralWidget(self.workspace)
         search = QWidget()
         self.workspace.addTab(search, "Search")
-        self.graph = GraphPanel(self.library, self.settings)
+        self.graph = GraphPanel(self.library)
+        self.graph.title_search_requested.connect(self.search_from_graph)
         self.workspace.addTab(self.graph, "Graph")
         self.active_workspace = search
         self.workspace_history = [search]
@@ -90,13 +93,28 @@ class Window(QMainWindow):
         self.workspace.currentChanged.connect(self.workspace_changed)
         body = QVBoxLayout(search)
         self.query = QLineEdit()
-        self.query.setPlaceholderText("Person’s name")
-        self.visit = button("Search", self.start_scan)
-        self.query.returnPressed.connect(self.visit.click)
+        self.query.setPlaceholderText("Person, movie, or TV show")
+        self.search = button("Search", self.search_catalog)
+        self.visit = button("Scan providers", self.start_scan)
+        self.results = QListWidget()
+        self.results.setAccessibleName("Search results")
+        self.results.setWordWrap(True)
+        self.results.setStyleSheet("selection-color: palette(highlighted-text);"
+                                   "selection-background-color: palette(highlight);")
+        self.results.currentItemChanged.connect(self.refresh_result_action)
+        self.results.itemActivated.connect(self.open_search_result)
+        self.result_action = button("Open profile", self.open_search_result)
+        self.result_status = QLabel()
+        self.query.returnPressed.connect(self.search.click)
         self.query.textChanged.connect(self.refresh_controls)
         self.query.textEdited.connect(self.clear_result)
-        body.addLayout(row(self.query, self.visit, button("Clear", self.clear)))
-        body.addStretch()
+        self.clear_button = button("Clear", self.clear)
+        body.addLayout(row(self.query, self.search, self.visit, self.clear_button))
+        body.addWidget(self.results, 1)
+        body.addWidget(self.result_status)
+        actions = row(self.result_action)
+        actions.addStretch()
+        body.addLayout(actions)
         self.providers_panel()
         self.history = QListWidget()
         self.history.setAccessibleName("People")
@@ -154,7 +172,6 @@ class Window(QMainWindow):
         self.browser.finished.connect(self.browser_finished)
         self.browser.errorOccurred.connect(self.browser_error)
         self.browser.stateChanged.connect(self.refresh_controls)
-        self.graph.extraction.process.stateChanged.connect(self.refresh_controls)
         self.populate_history()
         self.clear()
         self.refresh_controls()
@@ -329,7 +346,53 @@ class Window(QMainWindow):
 
     def clear_result(self):
         self.search_person = None
+        self.clear_matches()
         self.show_person(None)
+
+    def clear_matches(self):
+        self.results.clear()
+        self.result_status.hide()
+        self.refresh_result_action()
+
+    def refresh_result_action(self):
+        item = self.results.currentItem()
+        self.result_action.setVisible(item is not None)
+        if item is not None:
+            kind, _, _ = item.data(Qt.UserRole)
+            self.result_action.setText("Add to Graph" if kind == "title" else "Open profile")
+
+    def show_matches(self, entries):
+        self.clear_matches()
+        for label, data in entries:
+            item = QListWidgetItem(label, self.results)
+            item.setData(Qt.UserRole, data)
+        if entries:
+            self.results.setCurrentRow(0)
+        else:
+            self.result_status.setText("No matches")
+            self.result_status.show()
+
+    def search_from_graph(self, query):
+        self.workspace.setCurrentIndex(0)
+        self.query.setText(query)
+        self.clear_matches()
+        self.query.setFocus()
+        if query and self.search.isEnabled():
+            self.search_catalog()
+
+    def search_catalog(self):
+        self.clear_matches()
+        self.run_worker("search", TMDB, self.query.text().strip())
+
+    def open_search_result(self):
+        kind, provider, source_id = self.results.currentItem().data(Qt.UserRole)
+        if kind == "title":
+            self.run_worker("title-read", provider, source_id)
+        else:
+            if kind == "person":
+                self.pending = []
+                self.scan_target = None
+            self.run_worker("api-read", provider, source_id)
 
     def populate_history(self):
         people = self.library.saved_people()
@@ -363,6 +426,7 @@ class Window(QMainWindow):
         if self.workspace.currentWidget() is not self.graph:
             self.search_person = person_id
             self.query.setText(person["name"])
+            self.clear_matches()
 
     def people_clicked(self, item):
         if self.workspace.currentWidget() is not self.graph and self.search_person != item.data(Qt.UserRole):
@@ -383,7 +447,7 @@ class Window(QMainWindow):
 
     def add_person_to_graph(self, person_id):
         self.workspace.setCurrentWidget(self.graph)
-        self.graph.refresh(("person", person_id))
+        self.graph.show_record(("person", person_id))
 
     def show_person(self, person_id):
         self.shown_person = person_id
@@ -484,14 +548,25 @@ class Window(QMainWindow):
         linked = self.library.linked_person(person)
         if linked is not None:
             return self.save_person(person, linked)
-        choices = self.library.people_choices()
+        identifiers = self.library.identifier_matches(person)
+        matches = identifiers | self.library.source_matches(person)
+        provider = urlsplit(person["url"]).hostname.removeprefix("www.")
+        name = " ".join(person["name"].casefold().split())
+        choices = [row for row in self.library.people_choices()
+                   if row["id"] in matches or " ".join(row["name"].casefold().split()) == name]
+        if len(identifiers) == 1:
+            match, = identifiers
+            if not self.has_provider_profile(match, provider):
+                return self.save_person(person, match)
+        if self.scan_target is not None and matches <= {self.scan_target}:
+            target = next((row for row in choices if row["id"] == self.scan_target), None)
+            if target is not None and not self.has_provider_profile(self.scan_target, provider):
+                return self.save_person(person, self.scan_target)
         if not choices:
             return self.save_person(person)
-        matches = self.library.source_matches(person)
-        choices.sort(key=lambda row: (row["id"] != self.scan_target, row["id"] not in matches,
-                                      row["name"].casefold() != person["name"].casefold()))
-        dialog = PersonChoice(self, "Link scanned profile", person["name"], choices, person_labels(choices),
-                              "Link profile", new_person=True)
+        choices.sort(key=lambda row: (row["id"] != self.scan_target, row["id"] not in matches))
+        dialog = PersonChoice(self, "Choose person", "", choices, person_labels(choices),
+                              "Use selected person", new_person=True)
         result = dialog.exec()
         selected_id = dialog.selected_id() if result == QDialog.Accepted else None
         dialog.deleteLater()
@@ -499,16 +574,24 @@ class Window(QMainWindow):
             return self.save_person(person, selected_id)
         return None
 
+    def has_provider_profile(self, person_id, provider):
+        return any(source["provider"] == provider for source in self.library.profile_sources(person_id))
+
     def refresh_controls(self):
         state = self.process.state()
         idle = state == QProcess.NotRunning and self.browser_command is None
         self.cancel_scan_button.setVisible(
             state == QProcess.Running and self.action != "open" and not self.scan_cancelled
         )
-        self.update_action.setEnabled(idle and not self.graph.extraction.is_busy())
+        self.update_action.setEnabled(idle)
+        self.query.setEnabled(idle)
+        self.clear_button.setEnabled(idle)
         self.profiles.setEnabled(idle)
         self.profiles.set_profile_editing(self.browser.state() == QProcess.NotRunning)
         self.sites.setEnabled(idle)
+        self.search.setEnabled(idle and bool(self.query.text().strip()))
+        self.results.setEnabled(idle)
+        self.result_action.setEnabled(idle)
         self.visit.setEnabled(idle and bool(self.selected_sites())
                               and bool(self.query.text().strip()))
 
@@ -520,6 +603,7 @@ class Window(QMainWindow):
         dialog.deleteLater()
 
     def start_scan(self):
+        self.clear_matches()
         self.pending = self.selected_sites()
         self.search_name = self.query.text().strip()
         self.scan_target = self.search_person
@@ -539,7 +623,9 @@ class Window(QMainWindow):
         self.action = action
         self.scan_cancelled = False
         self.worker_input = None
-        if profile == TMDB and action in {"api-find", "api-read"}:
+        self.cancel_scan_button.setText("Cancel" if action in {"search", "title-read"} else "Cancel scan")
+        self.browser_worker = action in {"open", "scan"} or (action == "api-read" and profile == WIKIPEDIA)
+        if profile == TMDB:
             token = self.credentials.read() if self.credentials is not None else None
             if token is None:
                 self.open_provider_settings(TMDB)
@@ -551,9 +637,11 @@ class Window(QMainWindow):
             "scan": "Choose a person in Chrome",
             "api-find": "Searching profiles…",
             "api-read": "Reading profile…",
+            "search": "Searching…",
+            "title-read": "Adding to Graph…",
         }[action]
         self.statusBar().showMessage(message)
-        if action in {"open", "scan"} or (action == "api-read" and profile == WIKIPEDIA):
+        if self.browser_worker:
             self.browser_command = action, profile, value, sites
             if self.browser.endpoint is None:
                 self.statusBar().showMessage("Starting Chrome…")
@@ -586,6 +674,8 @@ class Window(QMainWindow):
             self.browser_command = None
             self.append_output(self.browser.startup.decode("utf-8") or self.browser.errorString())
             self.statusBar().hide()
+        elif self.process.state() != QProcess.NotRunning and self.browser_worker:
+            self.statusBar().showMessage("Chrome closed")
         self.refresh_controls()
 
     def send_worker_input(self):
@@ -620,7 +710,22 @@ class Window(QMainWindow):
         self.statusBar().hide()
         if self.scan_cancelled:
             return
-        if self.action == "api-find" and code == 0:
+        if code != 0 and self.browser_worker and self.browser.endpoint is None:
+            self.statusBar().show()
+            self.statusBar().showMessage("Chrome closed", 5000)
+        if self.action == "search" and code == 0:
+            results = json.loads(bytes(self.process.readAllStandardOutput()))
+            self.show_matches([
+                (f"{describe(name, kind, year)}\n{context}" if context else describe(name, kind, year),
+                 ("person" if kind == "person" else "title", TMDB, source_id))
+                for source_id, name, kind, year, context in results
+            ])
+        elif self.action == "title-read" and code == 0:
+            title, cast = json.loads(bytes(self.process.readAllStandardOutput()))
+            self.library.store_title(title, cast)
+            self.workspace.setCurrentWidget(self.graph)
+            self.graph.show_record(("title", title[0]))
+        elif self.action == "api-find" and code == 0:
             results = json.loads(bytes(self.process.readAllStandardOutput()))
             self.choose_result(results)
         elif self.action in {"scan", "api-read"} and code == 0:
@@ -633,24 +738,17 @@ class Window(QMainWindow):
                     self.scan_next()
 
     def choose_result(self, results):
-        if not results:
-            self.statusBar().showMessage("No matching people", 5000)
-            return
         if len(results) == 1:
             source_id = results[0][0]
+            self.run_worker("api-read", self.api_site, source_id)
         else:
-            entries = {f"{name} ({description + ', ' if description else ''}{source_id})": source_id
-                       for source_id, name, description in results}
-            selected, accepted = QInputDialog.getItem(self, "Choose a match", "Person", list(entries), editable=False)
-            if not accepted:
-                return
-            source_id = entries[selected]
-        self.run_worker("api-read", self.api_site, source_id)
+            self.workspace.setCurrentIndex(0)
+            self.show_matches([
+                (f"{name} ({description})" if description else name, ("scan-person", self.api_site, source_id))
+                for source_id, name, description in results
+            ])
 
     def closeEvent(self, event):
-        if self.graph.extraction.is_busy():
-            event.ignore()
-            return
         if self.process.state() != QProcess.NotRunning or self.browser_command is not None:
             event.ignore()
             return

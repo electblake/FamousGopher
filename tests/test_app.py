@@ -1,4 +1,3 @@
-import gzip
 import json
 import os
 import sys
@@ -15,12 +14,12 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QLineEdit, QMessageBox, QTabBar
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMessageBox, QTabBar
 
 from famousgopher.api_providers import TMDB, WIKIDATA
 from famousgopher.app import Window
 from famousgopher.browser import browser_context, browser_page
-from famousgopher.credentials import WindowsCredentials
+from famousgopher.credentials import SessionCredentials, WindowsCredentials
 from famousgopher.imdb import scan, search_url
 from famousgopher.person_choice import PersonChoice
 from famousgopher.person_links import PersonLinks
@@ -141,14 +140,18 @@ class FamousGopherTests(unittest.TestCase):
         window.credentials = store
         window.open_provider_settings(TMDB)
         panel = window.workspace.currentWidget()
-        self.assertEqual(panel.token.echoMode(), QLineEdit.Password)
+        self.assertEqual(panel.token.echoMode(), QLineEdit.Normal)
         link, = [widget for widget in panel.findChildren(QLabel) if "Get API Key" in widget.text()]
         with patch.object(QDesktopServices, "openUrl") as open_url:
             link.linkActivated.emit("https://www.themoviedb.org/settings/api")
         self.assertEqual(open_url.call_args.args[0].toString(), "https://www.themoviedb.org/settings/api")
         panel.token.setText("first-fixture-token")
         panel.save_button.click()
-        self.assertEqual(panel.token.text(), "")
+        self.assertEqual(panel.token.text(), "first-fixture-token")
+        panel.visibility.click()
+        self.assertEqual(panel.token.echoMode(), QLineEdit.Password)
+        panel.visibility.click()
+        self.assertEqual(panel.token.echoMode(), QLineEdit.Normal)
         self.assertEqual(store.read(), "first-fixture-token")
         panel.token.setText("second-fixture-token")
         panel.save_button.click()
@@ -202,7 +205,7 @@ main()
         self.assertNotIn("second-fixture-token", reopened.output.toPlainText())
         reopened.open_provider_settings(TMDB)
         current = reopened.workspace.currentWidget()
-        self.assertEqual(current.token.text(), "")
+        self.assertEqual(current.token.text(), "second-fixture-token")
         self.assertTrue(current.remove_button.isEnabled())
         current.remove_button.click()
         self.assertIsNone(store.read())
@@ -311,11 +314,13 @@ main()
             payload = json.dumps(responses[action])
             start(executable, ["-c", "import sys; sys.stdout.write(sys.argv[1])", payload])
 
-        with patch.object(window.process, "start", side_effect=fixture), patch.object(
-                QInputDialog, "getItem", return_value=("Alex Example (Actor, Q102)", True)):
+        with patch.object(window.process, "start", side_effect=fixture):
             finished = QSignalSpy(window.process.finished)
             window.visit.click()
             self.assertTrue(finished.wait(5000))
+            self.assertEqual(window.results.count(), 2)
+            window.results.setCurrentRow(1)
+            window.result_action.click()
             self.assertTrue(finished.wait(5000))
         self.assertEqual(requested, [("api-find", "www.wikidata.org", "Alex Example"),
                                      ("api-read", "www.wikidata.org", "Q102")])
@@ -452,10 +457,8 @@ main()
         history = window.history
         first = self.save_test_person("nm9000001", "1980-01-01")
         second = self.save_test_person("nm9000002", "1985-02-02")
-        window.library.store_credits(
-            [("tt0000001", "A Title", "movie", 2000)],
-            {"nm9000002": "Alex Example"}, [("tt0000001", "nm9000002", 1)],
-        )
+        window.library.store_title(("tt0000001", "A Title", "movie", 2000),
+                                   [("nm9000002", "Alex Example", "https://www.imdb.com/name/nm9000002/", 1)])
         window.workspace.setCurrentWidget(window.graph)
         graph = window.graph.view
         self.assertIsNone(graph.anchor)
@@ -566,50 +569,44 @@ main()
         self.assertEqual(profile_text(window), "")
         self.assertEqual(window.history.selectedItems(), [])
 
-    def test_graph_import_focus_and_layout_survive_search_saves(self):
+    def test_title_search_adds_show_and_cast_and_preserves_graph_layout(self):
         window = self.window
-        title_id = "tt2442560"
-        actor_id = "nm0614165"
-        datasets = {
-            "title.basics": [
-                "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear",
-                f"{title_id}\ttvSeries\tPeaky Blinders\tPeaky Blinders\t0\t2013",
-                "tt0000001\tmovie\tPeaky Blinders\tPeaky Blinders\t0\t1990",
-            ],
-            "name.basics": ["nconst\tprimaryName\tbirthYear", f"{actor_id}\tCillian Murphy\t1976"],
-            "title.principals": ["tconst\tordering\tnconst\tcategory", f"{title_id}\t1\t{actor_id}\tactor"],
+        window.credentials = SessionCredentials()
+        window.credentials.save("fixture-token")
+        title_id = "tmdb:tv:1396"
+        actor_id = "17419"
+        results = {
+            "search": [[title_id, "Breaking Bad", "tvSeries", 2008, ""],
+                       ["tmdb:movie:1396", "Breaking Bad", "movie", None, ""]],
+            "title-read": [[title_id, "Breaking Bad", "tvSeries", 2008],
+                           [[actor_id, "Bryan Cranston", f"https://{TMDB}/person/{actor_id}", 0]]],
         }
-        for name, lines in datasets.items():
-            with gzip.open(self.root / f"{name}.tsv.gz", "wt", encoding="utf-8") as file:
-                file.write("\n".join(lines) + "\n")
-        self.settings.setValue("graph/imdb_datasets", str(self.root))
+        start = window.process.start
+
+        def fixture(executable, arguments):
+            start(executable, ["-c", "import sys; assert sys.stdin.read() == 'fixture-token'; print(sys.argv[1])",
+                               json.dumps(results[arguments[-3]])])
+
         window.workspace.setCurrentWidget(window.graph)
         local = window.graph.picker
         local.open()
-        local.query.setText("Peaky Blinders")
-        QTest.mouseClick(local.more, Qt.LeftButton)
-        picker = window.graph.extraction
-        self.assertTrue(picker.isVisible())
-        self.addCleanup(picker.process.waitForFinished)
-        self.addCleanup(picker.process.kill)
-        picker.query.setText("Peaky Blinders")
-        finished = QSignalSpy(picker.process.finished)
-        QTest.mouseClick(picker.lookup, Qt.LeftButton)
-        self.assertTrue(finished.wait(5000))
-        self.assertEqual(picker.process.exitCode(), 0, picker.stderr.toPlainText())
-        self.assertEqual(picker.results.count(), 2)
-        show = next(picker.results.item(i) for i in range(picker.results.count())
-                    if "TV show, 2013" in picker.results.item(i).text())
-        picker.results.setCurrentItem(show)
-        finished = QSignalSpy(picker.process.finished)
-        QTest.mouseClick(picker.add, Qt.LeftButton)
-        self.assertTrue(finished.wait(5000))
-        self.assertEqual(picker.process.exitCode(), 0, picker.stderr.toPlainText())
-        self.assertFalse(picker.isVisible())
+        local.query.setText("Breaking Bad")
+        with patch.object(window.process, "start", side_effect=fixture):
+            finished = QSignalSpy(window.process.finished)
+            local.more.click()
+            self.assertTrue(finished.wait(5000))
+            self.assertEqual(window.results.count(), 2)
+            self.assertEqual(window.results.item(0).text(), "Breaking Bad (TV show, 2008)")
+            self.assertEqual(window.results.item(1).text(), "Breaking Bad (Movie)")
+            window.result_action.click()
+            self.assertTrue(finished.wait(5000))
+        self.assertEqual(finished.at(1)[0], 0, window.output.toPlainText())
+        self.assertIs(window.workspace.currentWidget(), window.graph)
+        self.assertEqual(window.query.text(), "Breaking Bad")
 
         graph = window.graph.view
         title = ("title", title_id)
-        actor = ("person", window.library.person_id("imdb.com", actor_id))
+        actor = ("person", window.library.person_id("themoviedb.org", actor_id))
         link = (actor, title)
         self.assertEqual(set(graph.nodes), {actor, title})
         self.assertEqual(set(graph.edges), {link})
@@ -665,14 +662,18 @@ main()
         library = window.library
         peaky, inception, oppenheimer = "tt2442560", "tt1375666", "tt15398776"
         actor_source, duplicate_source, other_source = "nm0614165", "nm9000001", "nm9000002"
-        library.store_credits(
-            [(peaky, "Peaky Blinders", "tvSeries", 2013), (inception, "Inception", "movie", 2010),
-             (oppenheimer, "Oppenheimer", "movie", 2023)],
-            {actor_source: "Cillian Murphy", duplicate_source: "Cillian Murphy",
-             other_source: "Cillian Murphy", "nm0362766": "Tom Hardy"},
-            [(peaky, actor_source, 1), (inception, actor_source, 3), (inception, duplicate_source, 2),
-             (inception, "nm0362766", 1), (oppenheimer, duplicate_source, 1)],
-        )
+        def cast(source_id, name, order):
+            return source_id, name, f"https://www.imdb.com/name/{source_id}/", order
+
+        library.store_title((peaky, "Peaky Blinders", "tvSeries", 2013),
+                            [cast(actor_source, "Cillian Murphy", 1)])
+        library.store_title((inception, "Inception", "movie", 2010),
+                            [cast(actor_source, "Cillian Murphy", 3),
+                             cast(duplicate_source, "Cillian Murphy", 2), cast("nm0362766", "Tom Hardy", 1)])
+        library.store_title((oppenheimer, "Oppenheimer", "movie", 2023),
+                            [cast(duplicate_source, "Cillian Murphy", 1)])
+        library.store_title(("tt9000002", "Another Film", "movie", 2000),
+                            [cast(other_source, "Cillian Murphy", 1)])
         keep_id = library.person_id("imdb.com", actor_source)
         duplicate = library.person_id("imdb.com", duplicate_source)
         other = library.person_id("imdb.com", other_source)
@@ -754,6 +755,42 @@ main()
         self.assertEqual(len(window.graph.connection_menu.actions()), 2)
         self.assertEqual(profile_text(window), "")
 
+    def test_graph_node_menu_isolates_by_depth_and_removes_from_view(self):
+        window = self.window
+        panel = window.graph
+        graph = panel.view
+        actor = ("1", "Example Actor", f"https://{TMDB}/person/1", 0)
+        window.library.store_title(("tmdb:tv:2", "Example Show", "tvSeries", 2020), [actor])
+        window.library.store_title(("tmdb:movie:3", "Example Movie", "movie", 2021), [actor])
+        window.library.store_title(("tmdb:movie:4", "Unconnected", "movie", 2022), [])
+        window.workspace.setCurrentWidget(panel)
+        show = ("title", "tmdb:tv:2")
+        movie = ("title", "tmdb:movie:3")
+        person = ("person", window.library.person_id("themoviedb.org", "1"))
+        self.assertGreater(graph.node_size(person), graph.node_size(show))
+        graph.focus_node(show)
+
+        def choose_action(label):
+            with patch("famousgopher.graph_view.QMenu") as menu:
+                instance = menu.return_value
+                instance.exec.side_effect = lambda _: next(
+                    call.args[1] for call in instance.addAction.call_args_list if call.args[0] == label)()
+                position = graph.mapFromScene(graph.nodes[show].pos())
+                from PySide6.QtGui import QContextMenuEvent
+                graph.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, position,
+                                                          graph.viewport().mapToGlobal(position)))
+                self.assertTrue(instance.exec.called)
+
+        choose_action("Isolate")
+        self.assertEqual(set(graph.nodes), {show, person})
+        panel.inputs["depth"].setValue(2)
+        self.assertEqual(set(graph.nodes), {show, person, movie})
+        choose_action("Remove from Graph")
+        self.assertNotIn(show, graph.nodes)
+        self.assertEqual(len(window.library.main_cast(show[1])), 1)
+        panel.show_all()
+        self.assertEqual(len(graph.nodes), 4)
+
     def test_scan_link_choice_keeps_same_name_people_separate(self):
         window = self.window
         person = {"id": "nm1000001", "name": "Alex Example", "scanned": "2026-12-22",
@@ -766,17 +803,13 @@ main()
         second = window.save_scan(second_scan)
         self.assertNotEqual(first, second)
         provider_scan = {**person, "id": "famousbirthdays.com-alex-example",
-                         "url": "https://www.famousbirthdays.com/people/alex-example.html"}
+                         "url": "https://www.famousbirthdays.com/people/alex-example.html",
+                         "external_ids": {"imdb.com": person["id"]}}
+        ambiguous = {**provider_scan, "external_ids": {}}
         QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
-        self.assertIsNone(window.save_scan(provider_scan))
+        self.assertIsNone(window.save_scan(ambiguous))
         self.assertIsNone(window.library.linked_person(provider_scan))
 
-        def confirm_link():
-            dialog = QApplication.activeModalWidget()
-            dialog.results.setCurrentRow(0)
-            dialog.choose.click()
-
-        QTimer.singleShot(0, confirm_link)
         self.assertEqual(window.save_scan(provider_scan), first)
         self.assertEqual(window.save_scan(provider_scan), first)
         self.assertEqual(len(window.library.saved_people()), 2)
@@ -907,13 +940,25 @@ main()
         self.assertEqual(window.query.text(), "Renée Example")
         self.assertEqual(window.library.saved_people(), [])
 
+    def test_chrome_exit_during_imdb_scan_restores_search(self):
+        window = self.window
+        window.browser.endpoint = "ws://127.0.0.1:1/devtools/browser/test"
+        window.hosts["www.imdb.com"].setCheckState(Qt.Checked)
+        window.query.setText("Natalie Portman")
+        start = window.process.start
+        with patch.object(window.process, "start", side_effect=lambda executable, _: start(
+                executable, ["-c", "import sys; sys.stderr.write('TargetClosedError'); sys.exit(1)"])):
+            finished = QSignalSpy(window.process.finished)
+            window.visit.click()
+            window.browser.clear_endpoint()
+            self.assertTrue(finished.count() or finished.wait(5000))
+        self.assertEqual(window.statusBar().currentMessage(), "Chrome closed")
+        self.assertTrue(window.visit.isEnabled())
+        self.assertEqual(window.query.text(), "Natalie Portman")
+        self.assertEqual(window.library.saved_people(), [])
+
     def test_measurement_scans_keep_source_sections_and_selected_values(self):
         from famousgopher.providers import BODYSIZEX, CELEBRITY_INSIDE, PROVIDERS
-
-        def link_profile():
-            dialog = QApplication.activeModalWidget()
-            dialog.results.setCurrentRow(0)
-            dialog.choose.click()
 
         with browser_context(self.root, headless=True) as browser:
             page = browser.pages[0]
@@ -951,7 +996,6 @@ main()
                     self.window.scan_target = person_id
                 else:
                     self.assertEqual(person["personal_details"], {"Cup size": "B", "Shoe size": "8 US"})
-                    QTimer.singleShot(0, link_profile)
                     self.assertEqual(self.window.save_scan(person), person_id)
                     self.assertEqual(self.window.save_scan(person), person_id)
 

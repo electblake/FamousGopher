@@ -120,9 +120,9 @@ class TMDbTests(unittest.TestCase):
         self.assertEqual(second["performer"], {})
         with TemporaryDirectory() as folder:
             library = Library(Path(folder))
-            library.store_credits([("tt2442560", "Peaky Blinders", "tvSeries", 2013)],
-                                  {"nm0614165": "Cillian Murphy"}, [("tt2442560", "nm0614165", 0)])
-            target, = library.source_matches(first)
+            library.store_title(("tt2442560", "Peaky Blinders", "tvSeries", 2013),
+                                [("nm0614165", "Cillian Murphy", "https://www.imdb.com/name/nm0614165/", 0)])
+            target, = library.identifier_matches(first)
             self.assertEqual(library.save_person(first, target), target)
             library.choose_value(target, "facts", "description", "Chosen biography.")
             self.assertEqual(library.save_person(second), target)

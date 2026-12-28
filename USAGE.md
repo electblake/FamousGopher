@@ -14,9 +14,9 @@ FamousGopher uses the platform's per-user configuration directory for `settings.
 
 Open **Help → Check for updates…** to check GitHub for a release. When a newer Windows x64 installer is available, use **Download update**, then **Quit and install** after the download is verified.
 
-Check providers, select a Chrome profile, enter one name and search. Sites run in table order. Complete verification and choose the person in the same tab when prompted. The site may open an exact match directly. A failed scan stops the sequence.
+Enter a person, movie, or TV show and click **Search** to see TMDB results. Select a person to open their profile or a title to add it to Graph. To collect a profile from the checked providers, select a Chrome profile and click **Scan providers**. Complete any site verification and choose the person in the same tab.
 
-To add a source to a saved person, select that person in **People** and search. For an unfamiliar source profile, choose a saved person in **Link scanned profile** or use **Create person**. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
+To add a source to a saved person, select that person in **People** and click **Scan providers**. The app asks you to choose a person when the result could belong to more than one record or an unfamiliar source shares a name with a saved person. To combine duplicate records, open the person you want to keep, click **Merge duplicate…**, and choose the other record.
 
 Search saves profiles in `library.sqlite3`. Open **Review values…** in **Profile** to compare source observations and choose which values appear. Repeat scans keep chosen values and add new evidence. Use **Links…** to manage profile links and review URLs reported by sources.
 
@@ -40,29 +40,13 @@ Select a browser profile to activate it. Double-click to rename. Browser scans a
 
 ## Screen credits
 
-Open Graph and use **Add…** to find people or titles already in your library. For personal, non-commercial use, put `title.basics.tsv.gz`, `title.principals.tsv.gz` and `name.basics.tsv.gz` from [IMDb's datasets](https://data.imdb.com/non-commercial-datasets/) in one folder. Open **Find more…**, choose the **Dataset folder…**, and search. Selecting a title loads its principal cast. Selecting a person loads the movies and shows where they have a principal cast credit.
+Open Graph and use **Add…** to find saved people and titles. Use **Search TMDB…** to find a movie or TV show and add the title and its cast to Graph.
 
 Select nodes in Graph or choose a connected record from **Main cast** or **Credits**. Person selections update **Profile**.
 
 To focus a saved person in Graph, select the person in **People** and click **Add to Graph**. The same action is available by right-clicking the person’s row.
 
-You can also import by IMDb ID from PowerShell. These IDs select Peaky Blinders and Cillian Murphy.
-
-```powershell
-uv run python -m famousgopher.data import-credits C:\IMDb tt2442560 nm0614165
-```
-
-Information courtesy of IMDb (https://www.imdb.com). Used with permission.
-
-## Library backup
-
-Run the following command to save a consistent copy of the database to `FamousGopher-backup.sqlite3` in the current directory. To restore into a fresh app data directory, close FamousGopher and copy the backup into that directory as `library.sqlite3` before launching the app.
-
-```powershell
-uv run python -m famousgopher.data backup .\FamousGopher-backup.sqlite3
-```
-
-With the Windows installer, replace `uv run python` in these commands with `& "$env:LOCALAPPDATA\FamousGopher\venv\Scripts\python.exe"` in PowerShell.
+Right-click a node to isolate it or remove it from the current graph. Use **Show all** to restore the full graph. **Layout** has controls for depth, link strength, and link distance. Nodes grow with the number of visible connections.
 
 ## Windows installer
 

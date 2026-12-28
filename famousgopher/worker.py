@@ -1,12 +1,9 @@
-"""Run browser and dataset operations outside the Qt event loop."""
+"""Run provider operations outside the Qt event loop."""
 import json
 import sys
-from pathlib import Path
 
-from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA
+from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA, tmdb_read_title, tmdb_search
 from .browser import browser_page
-from .imdb_credits import find_records, import_credits
-from .library import IMDB, Library
 from .providers import PROVIDERS
 
 
@@ -31,17 +28,9 @@ def main():
         else:
             result = operation(value)
         print(json.dumps(result))
-    elif action == "find-credits":
-        print(json.dumps(find_records(Path(location), value)))
-    elif action == "add-credits":
-        root, = extra
-        library = Library(Path(root))
-        if value.startswith("nm"):
-            import_credits(library, Path(location), {value}, set())
-            print(json.dumps(["person", library.person_id(IMDB, value)]))
-        else:
-            import_credits(library, Path(location), set(), {value})
-            print(json.dumps(["title", value]))
+    elif action in {"search", "title-read"}:
+        operation = {"search": tmdb_search, "title-read": tmdb_read_title}[action]
+        print(json.dumps(operation(value, sys.stdin.read())))
 
 
 if __name__ == "__main__":

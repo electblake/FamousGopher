@@ -5,11 +5,12 @@ from math import cos, hypot, sin, sqrt
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+    QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QMenu,
 )
 
 
 CONTROLS = {
+    "depth": ("Depth", 0, 12, 0),
     "center": ("Center force", 0, 100, 12),
     "repulsion": ("Node repulsion", 0, 200, 85),
     "strength": ("Link strength", 0, 100, 45),
@@ -60,6 +61,8 @@ class Node(QGraphicsPathItem):
 
 class GraphView(QGraphicsView):
     focused = Signal(object)
+    removal_requested = Signal(tuple)
+    isolation_requested = Signal(tuple)
 
     def __init__(self):
         super().__init__()
@@ -72,6 +75,7 @@ class GraphView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.nodes = {}
         self.edges = {}
+        self.degrees = {}
         self.options = DEFAULTS.copy()
         self.anchor = None
         self.pan_position = None
@@ -106,6 +110,7 @@ class GraphView(QGraphicsView):
         for a, b in edges:
             adjacent[a].append(b)
             adjacent[b].append(a)
+        self.degrees = {key: len(neighbors) for key, neighbors in adjacent.items()}
         missing = descriptions.keys() - self.nodes.keys()
         if focus in missing:
             self.add_node(focus, self.mapToScene(self.viewport().rect().center()))
@@ -121,7 +126,7 @@ class GraphView(QGraphicsView):
         for key, (name, description) in descriptions.items():
             node = self.nodes[key]
             node.describe(name, description)
-            node.resize(self.options["size"])
+            node.resize(self.node_size(key))
 
         pen = self.edge_pen()
         for key in edges - self.edges.keys():
@@ -182,9 +187,12 @@ class GraphView(QGraphicsView):
     def set_option(self, key, value):
         self.options[key] = value
         if key == "size":
-            for node in self.nodes.values():
-                node.resize(value)
+            for node_key, node in self.nodes.items():
+                node.resize(self.node_size(node_key))
         self.wake()
+
+    def node_size(self, key):
+        return self.options["size"] * sqrt(1 + self.degrees.get(key, 0) / 3)
 
     def wake(self):
         self.steps_left = 300
@@ -214,6 +222,18 @@ class GraphView(QGraphicsView):
             event.accept()
         else:
             super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item is not None and not isinstance(item, Node):
+            item = item.parentItem()
+        if not isinstance(item, Node):
+            return
+        menu = QMenu(self)
+        menu.addAction("Isolate", lambda: self.isolation_requested.emit(item.key))
+        menu.addAction("Remove from Graph", lambda: self.removal_requested.emit(item.key))
+        menu.exec(event.globalPos())
+        event.accept()
 
     def mouseMoveEvent(self, event):
         if self.pan_position is None:

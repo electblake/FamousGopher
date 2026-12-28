@@ -134,7 +134,7 @@ def scan(page, name):
         if (!location.pathname.endsWith('/find/')) return false;
         const normalize = text => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
         const exact = new Map();
-        for (const link of document.querySelectorAll('main a.ipc-title-link-wrapper[href]')) {
+        for (const link of document.querySelectorAll('main a[href*="/name/nm"]')) {
             if (!link.getClientRects().length || !profile.test(link.href) || normalize(link.innerText) !== normalize(query))
                 continue;
             exact.set(new URL(link.href).pathname, link.href);

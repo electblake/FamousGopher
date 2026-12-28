@@ -1,149 +1,24 @@
-"""Graph workspace, local record picker and IMDb dataset actions."""
-import json
-import sys
+"""Graph workspace and saved record picker."""
 from collections import defaultdict
 
-from PySide6.QtCore import QProcess, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QGridLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .graph_view import CONTROLS, GraphView
-from .imdb_credits import SCREEN_TYPES
 from .person_choice import person_labels
 from .profiles import button, row
 
 
-KINDS = {"person": "Person", **SCREEN_TYPES}
+KINDS = {"person": "Person", "movie": "Movie", "tvMovie": "TV movie",
+         "tvSeries": "TV show", "tvMiniSeries": "TV miniseries"}
 
 
 def describe(name, kind, year):
     label = f"{KINDS[kind]}, {year}" if year is not None else KINDS[kind]
     return f"{name} ({label})"
-
-
-class DatasetPicker(QDialog):
-    focused = Signal(tuple)
-
-    def __init__(self, graph, settings):
-        super().__init__(graph)
-        self.graph = graph
-        self.settings = settings
-        self.setWindowTitle("Find records")
-        self.setWindowModality(Qt.WindowModal)
-        self.resize(510, 400)
-
-        self.query = QLineEdit()
-        self.query.setPlaceholderText("Name, title, or ID")
-        self.query.textChanged.connect(self.refresh_controls)
-        self.lookup = button("Find", self.find_records)
-        self.folder = button("Dataset folder…", self.choose_folder)
-        self.results = QListWidget()
-        self.results.setAccessibleName("Matches")
-        self.results.currentItemChanged.connect(self.refresh_controls)
-        self.results.itemActivated.connect(self.add_selected)
-        self.status = QLabel()
-        self.status.hide()
-        self.stderr = QPlainTextEdit(readOnly=True)
-        self.stderr.hide()
-        actions = QDialogButtonBox(QDialogButtonBox.Close)
-        actions.rejected.connect(self.reject)
-        self.add = actions.addButton("Add", QDialogButtonBox.ActionRole)
-        self.add.clicked.connect(self.add_selected)
-        body = QVBoxLayout(self)
-        body.addLayout(row(self.query, self.lookup, self.folder))
-        body.addWidget(self.results, 1)
-        body.addWidget(self.status)
-        body.addWidget(self.stderr)
-        body.addWidget(actions)
-        self.query.returnPressed.connect(self.find_records)
-
-        self.process = QProcess(self)
-        self.process.finished.connect(self.worker_finished)
-        self.process.stateChanged.connect(self.refresh_controls)
-        self.refresh_controls()
-
-    def open(self):
-        self.stderr.hide()
-        self.results.clear()
-        self.status.hide()
-        super().open()
-        self.query.setFocus()
-
-    def choose_folder(self):
-        directory = QFileDialog.getExistingDirectory(
-            self, "Dataset folder", self.settings.value("graph/imdb_datasets", ""))
-        if directory:
-            self.settings.setValue("graph/imdb_datasets", directory)
-            self.results.clear()
-            self.status.hide()
-        return directory
-
-    def show_matches(self, records, empty_message):
-        self.results.clear()
-        for description, data in records:
-            item = QListWidgetItem(description, self.results)
-            item.setData(Qt.UserRole, data)
-        self.status.setText(empty_message)
-        self.status.setVisible(not records)
-        self.refresh_controls()
-
-    def find_records(self):
-        if not self.lookup.isEnabled():
-            return
-        directory = self.settings.value("graph/imdb_datasets", "")
-        if not directory:
-            directory = self.choose_folder()
-        if directory:
-            self.start("find-credits", directory, self.query.text().strip())
-
-    def add_selected(self):
-        if not self.add.isEnabled():
-            return
-        source_id = self.results.currentItem().data(Qt.UserRole)
-        self.start("add-credits", self.settings.value("graph/imdb_datasets"), source_id,
-                   str(self.graph.library.path.parent))
-
-    def start(self, action, *arguments):
-        self.action = action
-        self.stderr.clear()
-        self.stderr.hide()
-        self.status.setText("Searching dataset…" if action == "find-credits" else "Adding to Graph…")
-        self.status.show()
-        self.process.start(sys.executable, ["-X", "utf8", "-m", "famousgopher.worker", action, *arguments])
-
-    def is_busy(self):
-        return self.process.state() != QProcess.NotRunning
-
-    def refresh_controls(self):
-        idle = not self.is_busy()
-        self.query.setEnabled(idle)
-        self.folder.setEnabled(idle)
-        self.lookup.setEnabled(idle and bool(self.query.text().strip()))
-        self.results.setEnabled(idle)
-        self.add.setEnabled(idle and self.results.currentItem() is not None)
-
-    def reject(self):
-        if not self.is_busy():
-            super().reject()
-
-    def worker_finished(self, code, status):
-        self.status.hide()
-        stderr = bytes(self.process.readAllStandardError()).decode("utf-8")
-        if stderr:
-            self.stderr.setPlainText(stderr)
-            self.stderr.show()
-        if code == 0 and status == QProcess.NormalExit:
-            result = json.loads(bytes(self.process.readAllStandardOutput()))
-            if self.action == "find-credits":
-                self.show_matches([
-                    (f"{describe(name, kind, year)}\n{source_id}", source_id)
-                    for source_id, name, kind, year in result
-                ], "No matches")
-            else:
-                self.focused.emit(tuple(result))
-                self.accept()
 
 
 class RecordPicker(QDialog):
@@ -164,7 +39,7 @@ class RecordPicker(QDialog):
         self.results.itemActivated.connect(self.add_selected)
         actions = QDialogButtonBox(QDialogButtonBox.Close)
         actions.rejected.connect(self.reject)
-        self.more = actions.addButton("Find more…", QDialogButtonBox.ActionRole)
+        self.more = actions.addButton("Search TMDB…", QDialogButtonBox.ActionRole)
         self.more.clicked.connect(self.find_more)
         self.add = actions.addButton("Add", QDialogButtonBox.ActionRole)
         self.add.setEnabled(False)
@@ -193,22 +68,26 @@ class RecordPicker(QDialog):
 
     def find_more(self):
         self.reject()
-        self.graph.extraction.query.setText(self.query.text())
-        self.graph.extraction.open()
+        self.graph.title_search_requested.emit(self.query.text().strip())
 
 
 class GraphPanel(QWidget):
-    def __init__(self, library, settings):
+    title_search_requested = Signal(str)
+
+    def __init__(self, library):
         super().__init__()
         self.library = library
         self.descriptions = {}
         self.neighbors = defaultdict(list)
+        self.hidden_nodes = set()
+        self.isolated = None
+        self.depth_anchor = None
         self.view = GraphView()
-        self.view.focused.connect(self.update_connections)
-        self.extraction = DatasetPicker(self, settings)
-        self.extraction.focused.connect(self.refresh)
+        self.view.focused.connect(self.selection_changed)
+        self.view.removal_requested.connect(self.remove_node)
+        self.view.isolation_requested.connect(self.isolate)
         self.picker = RecordPicker(self)
-        self.picker.focused.connect(self.refresh)
+        self.picker.focused.connect(self.show_record)
 
         controls = QWidget()
         controls.hide()
@@ -219,15 +98,21 @@ class GraphPanel(QWidget):
             field = QSpinBox()
             field.setRange(minimum, maximum)
             field.setValue(default)
-            field.valueChanged.connect(lambda value, key=key: self.view.set_option(key, value))
+            if key == "depth":
+                field.setSpecialValueText("All")
+                field.valueChanged.connect(self.set_depth)
+            else:
+                field.valueChanged.connect(lambda value, key=key: self.view.set_option(key, value))
             self.inputs[key] = field
             caption = QLabel(label)
             caption.setBuddy(field)
             form.addWidget(caption, index // 2, 2 * (index % 2))
             form.addWidget(field, index // 2, 2 * (index % 2) + 1)
-        form.addWidget(button("Reset layout controls", self.reset_controls), 2, 2, 1, 2)
+        form.addWidget(button("Reset", self.reset_controls), 3, 3, Qt.AlignRight)
 
-        toolbar = row(button("Add…", self.picker.open))
+        self.show_all_button = button("Show all", self.show_all)
+        self.show_all_button.hide()
+        toolbar = row(button("Add…", self.picker.open), self.show_all_button)
         toolbar.addStretch(1)
         self.connections = QPushButton()
         self.connections.hide()
@@ -252,6 +137,42 @@ class GraphPanel(QWidget):
         if focus is not None:
             self.connections.setText("Credits" if focus[0] == "person" else "Main cast")
 
+    def selection_changed(self, focus):
+        if self.inputs["depth"].value() and self.isolated is None and focus != self.depth_anchor:
+            self.refresh()
+        self.update_connections(focus)
+
+    def set_depth(self, depth):
+        if depth == 0:
+            self.isolated = None
+        self.refresh()
+
+    def remove_node(self, key):
+        self.hidden_nodes.add(key)
+        if self.isolated == key:
+            self.isolated = None
+        self.refresh()
+
+    def isolate(self, key):
+        self.isolated = key
+        with QSignalBlocker(self.inputs["depth"]):
+            if self.inputs["depth"].value() == 0:
+                self.inputs["depth"].setValue(1)
+        self.refresh(key)
+
+    def show_all(self):
+        self.hidden_nodes.clear()
+        self.isolated = None
+        with QSignalBlocker(self.inputs["depth"]):
+            self.inputs["depth"].setValue(0)
+        self.refresh()
+
+    def show_record(self, key):
+        self.hidden_nodes.discard(key)
+        if key not in self.view.nodes:
+            self.isolated = None
+        self.refresh(key)
+
     def populate_connections(self):
         self.connection_menu.clear()
         keys = self.neighbors[self.view.anchor]
@@ -274,12 +195,34 @@ class GraphPanel(QWidget):
                 title["name"], describe(title["name"], title["kind"], title["year"]))
             for title in titles
         })
-        self.neighbors.clear()
+        self.neighbors = defaultdict(list)
         links = set()
         for credit in credits:
             person, title = ("person", credit["person_id"]), ("title", credit["title_id"])
+            if person in self.hidden_nodes or title in self.hidden_nodes:
+                continue
             links.add((person, title))
             self.neighbors[person].append(title)
             self.neighbors[title].append(person)
-        self.view.refresh(self.descriptions, links, focus)
+        visible = self.descriptions.keys() - self.hidden_nodes
+        if self.isolated not in visible:
+            self.isolated = None
+        self.depth_anchor = focus if focus is not None else self.view.anchor
+        depth = self.inputs["depth"].value()
+        root = self.isolated or self.depth_anchor
+        if root in visible and depth:
+            reached = {root}
+            frontier = reached
+            for _ in range(depth):
+                frontier = {neighbor for key in frontier for neighbor in self.neighbors[key]} - reached
+                reached |= frontier
+                if not frontier:
+                    break
+            visible = reached
+        self.neighbors = {key: [neighbor for neighbor in self.neighbors[key] if neighbor in visible]
+                          for key in visible}
+        descriptions = {key: value for key, value in self.descriptions.items() if key in visible}
+        links = {(a, b) for a, b in links if a in visible and b in visible}
+        self.show_all_button.setVisible(bool(self.hidden_nodes or self.isolated is not None or depth))
+        self.view.refresh(descriptions, links, focus if focus in visible else None)
         self.update_connections(self.view.anchor)

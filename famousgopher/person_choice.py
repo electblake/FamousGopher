@@ -55,7 +55,8 @@ class PersonChoice(QDialog):
         self.choose.clicked.connect(self.accept_selected)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(context)
+        if summary:
+            layout.addWidget(context)
         layout.addWidget(self.query)
         layout.addWidget(self.results)
         layout.addWidget(buttons)

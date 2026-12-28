@@ -8,7 +8,6 @@ from .evidence import field_values, mapped_property, normalized
 
 
 FILENAME = "library.sqlite3"
-IMDB = "imdb.com"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
@@ -150,7 +149,8 @@ CREATE VIEW IF NOT EXISTS people_summary AS
 
 UPSERT_TITLE = """
     INSERT INTO titles VALUES (?, ?, ?, ?)
-    ON CONFLICT(source_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, year = excluded.year
+    ON CONFLICT(source_id) DO UPDATE SET
+        name = excluded.name, kind = excluded.kind, year = COALESCE(excluded.year, titles.year)
 """
 UPSERT_CAST_CREDIT = """
     INSERT INTO cast_credits VALUES (?, ?, ?)
@@ -308,12 +308,23 @@ class Library:
     def _people_choices(db):
         return db.execute("SELECT * FROM people_summary ORDER BY name COLLATE NOCASE, id").fetchall()
 
-    def source_matches(self, person):
-        links = [person["url"], *(site["url"] for site in person["official_sites"])]
+    def identifier_matches(self, person):
         identifiers = json.dumps(person.get("external_ids", {}))
         provider = urlsplit(person["url"]).hostname.removeprefix("www.")
         with closing(self.connect()) as db:
             return {row["person_id"] for row in db.execute("""
+                SELECT p.person_id FROM profiles AS p JOIN json_each(?) AS ids
+                    ON p.provider = ids.key AND p.source_id = ids.value
+                UNION
+                SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
+                JOIN observations AS o ON o.scan_id = s.id AND o.section = 'source_identifiers'
+                WHERE o.field = ? AND json_extract(o.value, '$') = ?
+            """, (identifiers, provider, person["id"]))}
+
+    def source_matches(self, person):
+        links = json.dumps([person["url"], *(site["url"] for site in person["official_sites"])])
+        with closing(self.connect()) as db:
+            matches = db.execute("""
                 SELECT person_id FROM profiles WHERE url IN (SELECT value FROM json_each(?))
                 UNION
                 SELECT person_id FROM person_links WHERE url IN (SELECT value FROM json_each(?))
@@ -321,14 +332,8 @@ class Library:
                 SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
                 JOIN observations AS o ON o.scan_id = s.id AND o.section = 'official_sites'
                 WHERE o.field IN (SELECT value FROM json_each(?))
-                UNION
-                SELECT p.person_id FROM profiles AS p JOIN json_each(?) AS ids
-                    ON p.provider = ids.key AND p.source_id = ids.value
-                UNION
-                SELECT p.person_id FROM profiles AS p JOIN scans AS s USING (provider, source_id)
-                JOIN observations AS o ON o.scan_id = s.id AND o.section = 'source_identifiers'
-                WHERE o.field = ? AND json_extract(o.value, '$') = ?
-            """, (json.dumps(links),) * 3 + (identifiers, provider, person["id"]))}
+            """, (links,) * 3).fetchall()
+        return {row["person_id"] for row in matches}
 
     def profile_sources(self, person_id):
         with closing(self.connect()) as db:
@@ -480,19 +485,14 @@ class Library:
                 result["performer"] = fields["performer"]
             return result
 
-    def store_credits(self, titles, names, credits):
+    def store_title(self, title, cast):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            db.executemany(UPSERT_TITLE, titles)
-            person_ids = {
-                source_id: self._person_id(
-                    db, IMDB, source_id, f"https://www.imdb.com/name/{source_id}/", name)
-                for source_id, name in names.items()
-            }
-            db.executemany("DELETE FROM cast_credits WHERE title_id = ?",
-                           ((source_id,) for source_id, *_ in titles))
-            db.executemany(UPSERT_CAST_CREDIT, ((title_id, person_ids[source_id], billing)
-                                               for title_id, source_id, billing in credits))
+            db.execute(UPSERT_TITLE, title)
+            for source_id, name, url, billing in cast:
+                provider = urlsplit(url).hostname.removeprefix("www.")
+                person_id = self._person_id(db, provider, source_id, url, name)
+                db.execute(UPSERT_CAST_CREDIT, (title[0], person_id, billing))
 
     def graph_people(self):
         with closing(self.connect()) as db:
@@ -532,7 +532,3 @@ class Library:
                 FROM cast_credits AS c JOIN display_names AS p ON p.id = c.person_id
                 WHERE c.title_id = ? ORDER BY c.billing, p.id
             """, (title_id,)).fetchall()
-
-    def backup(self, destination):
-        with closing(self.connect()) as source, closing(sqlite3.connect(destination)) as target:
-            source.backup(target)

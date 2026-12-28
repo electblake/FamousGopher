@@ -224,11 +224,46 @@ def tmdb_find(name, token):
     data = tmdb_request("search/person", token, query=name, include_adult="true", language="en-US")
     results = []
     for person in data["results"]:
-        names = [credit[{"movie": "title", "tv": "name"}[credit["media_type"]]]
-                 for credit in person["known_for"]]
-        description = ", ".join(filter(None, [person.get("known_for_department"), *names]))
-        results.append((str(person["id"]), person["name"], description))
+        results.append((str(person["id"]), person["name"], tmdb_person_context(person)))
     return results
+
+
+def tmdb_person_context(person):
+    titles = [credit[{"movie": "title", "tv": "name"}[credit["media_type"]]]
+              for credit in person["known_for"]]
+    return ", ".join(filter(None, [person.get("known_for_department"), *titles]))
+
+
+TMDB_TITLE_FIELDS = {
+    "movie": ("title", "release_date", "movie"),
+    "tv": ("name", "first_air_date", "tvSeries"),
+}
+
+
+def tmdb_title(media, entry):
+    name_field, date_field, kind = TMDB_TITLE_FIELDS[media]
+    date = entry.get(date_field)
+    return (f"tmdb:{media}:{entry['id']}", entry[name_field], kind, int(date[:4]) if date else None)
+
+
+def tmdb_search(query, token):
+    data = tmdb_request("search/multi", token, query=query, language="en-US")
+    return [
+        (str(entry["id"]), entry["name"], "person", None, tmdb_person_context(entry))
+        if entry["media_type"] == "person" else (*tmdb_title(entry["media_type"], entry), "")
+        for entry in data["results"]
+    ]
+
+
+def tmdb_read_title(source_id, token):
+    _, media, identifier = source_id.split(":")
+    data = tmdb_request(f"{media}/{int(identifier)}", token, language="en-US", append_to_response="credits")
+    title = tmdb_title(media, data)
+    cast = [
+        (str(entry["id"]), entry["name"], f"https://{TMDB}/person/{entry['id']}", entry["order"])
+        for entry in data["credits"]["cast"]
+    ]
+    return title, cast
 
 
 def tmdb_read(person_id, token):
@@ -266,14 +301,8 @@ def tmdb_read(person_id, token):
     credits = []
     for role in ("cast", "crew"):
         for entry in data["combined_credits"][role]:
-            media = entry["media_type"]
-            name_field, date_field, kind = {
-                "movie": ("title", "release_date", "movie"),
-                "tv": ("name", "first_air_date", "tvSeries"),
-            }[media]
-            date = entry.get(date_field)
             credits.append({
-                "title": (f"tmdb:{media}:{entry['id']}", entry[name_field], kind, int(date[:4]) if date else None),
+                "title": tmdb_title(entry["media_type"], entry),
                 "role": role, "report": entry,
             })
     record["screen_credits"] = credits
