@@ -579,7 +579,7 @@ main()
             "search": [[title_id, "Breaking Bad", "tvSeries", 2008, ""],
                        ["tmdb:movie:1396", "Breaking Bad", "movie", None, ""]],
             "title-read": [[title_id, "Breaking Bad", "tvSeries", 2008],
-                           [[actor_id, "Bryan Cranston", f"https://{TMDB}/person/{actor_id}", 0]]],
+                           [[actor_id, "Bryan Cranston", f"https://{TMDB}/person/{actor_id}", 0]], 100.0],
         }
         start = window.process.start
 
@@ -729,7 +729,7 @@ main()
         self.assertTrue(all("imdb" not in label and duplicate_source not in label for label in labels))
         self.assertEqual(graph.anchor, ("person", keep_id))
         self.assertNotIn(("person", duplicate), graph.nodes)
-        self.assertIn(("person", other), graph.nodes)
+        self.assertEqual(library.person_id("imdb.com", other_source), other)
         self.assertEqual(library.person_id("imdb.com", duplicate_source), keep_id)
         self.assertEqual({title["source_id"] for title in library.credits_for_person(keep_id)},
                          {peaky, inception, oppenheimer})
@@ -767,6 +767,7 @@ main()
         show = ("title", "tmdb:tv:2")
         movie = ("title", "tmdb:movie:3")
         person = ("person", window.library.person_id("themoviedb.org", "1"))
+        panel.show_record(person)
         self.assertGreater(graph.node_size(person), graph.node_size(show))
         graph.focus_node(show)
 
@@ -788,7 +789,100 @@ main()
         self.assertNotIn(show, graph.nodes)
         self.assertEqual(len(window.library.main_cast(show[1])), 1)
         panel.show_all()
-        self.assertEqual(len(graph.nodes), 4)
+        self.assertEqual(len(graph.nodes), 3)
+
+    def test_graph_limits_ranked_connections_and_remembers_the_limit(self):
+        window = self.window
+        panel = window.graph
+        person = ("1", "Example Actor", f"https://{TMDB}/person/1", 0)
+        for number in range(2, 17):
+            window.library.store_title((f"tmdb:movie:{number}", f"Film {number}", "movie", 2020),
+                                       [person], popularity=number)
+        show_id = "tmdb:tv:20"
+        cast = [(str(number), f"Actor {number}", f"https://{TMDB}/person/{number}", number)
+                for number in range(20, 35)]
+        window.library.store_title((show_id, "Example Show", "tvSeries", 2020), cast)
+        crew_title = "tmdb:movie:40"
+        window.library.save_person({
+            "id": person[0], "name": person[1], "url": person[2], "scanned": "2026-12-29",
+            "personal_details": {}, "facts": {}, "official_sites": [],
+            "screen_credits": [{"title": (crew_title, "Crew-only Film", "movie", 2022),
+                                "role": "crew", "report": {"credit_id": "crew-report"}}],
+        })
+
+        window.workspace.setCurrentWidget(panel)
+        actor_key = ("person", window.library.person_id("themoviedb.org", person[0]))
+        show_key = ("title", show_id)
+        self.assertEqual(panel.inputs["connection_limit"].value(), 12)
+        self.assertEqual([key[1] for key in panel.neighbors[actor_key]],
+                         [f"tmdb:movie:{number}" for number in range(16, 4, -1)])
+        panel.view.focus_node(show_key)
+        self.assertEqual([panel.descriptions[key][0] for key in panel.neighbors[show_key]],
+                         [f"Actor {number}" for number in range(20, 32)])
+        self.assertNotIn(("title", "tmdb:movie:2"), panel.view.nodes)
+        self.assertNotIn(("title", crew_title), panel.view.nodes)
+        self.assertIn(("title", crew_title), panel.descriptions)
+        self.assertEqual(len(window.library.credits_for_person(actor_key[1])), 15)
+        self.assertEqual(len(window.library.main_cast(show_id)), 15)
+
+        panel.inputs["connection_limit"].setValue(3)
+        self.assertEqual(len(panel.view.edges), 3)
+        reopened = Window(self.root, self.settings)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.graph.inputs["connection_limit"].value(), 3)
+
+        panel.inputs["connection_limit"].setValue(0)
+        self.assertEqual(len(panel.view.edges), 15)
+        panel.reset_controls()
+        self.assertEqual(panel.inputs["connection_limit"].value(), 12)
+
+    def test_graph_clicks_preview_tmdb_connections_until_explicitly_added(self):
+        window = self.window
+        window.credentials = SessionCredentials()
+        window.credentials.save("fixture-token")
+        panel = window.graph
+        root = ("title", "tmdb:tv:1396")
+        person = ("tmdb-person", "17419")
+        movie = ("title", "tmdb:movie:369885")
+        saved_title = (root[1], "Breaking Bad", "tvSeries", 2008)
+        actor = (person[1], "Bryan Cranston", f"https://{TMDB}/person/{person[1]}", 0)
+        window.library.store_title(saved_title, [])
+        window.workspace.setCurrentWidget(panel)
+        self.assertEqual(set(panel.view.nodes), {root})
+        self.assertEqual(panel.view.edges, {})
+        profile = {"id": actor[0], "name": actor[1], "url": actor[2], "scanned": "2026-12-29",
+                   "personal_details": {}, "facts": {}, "official_sites": [],
+                   "screen_credits": [{"title": [movie[1], "Why Him?", "movie", 2016], "role": "cast",
+                                       "report": {"credit_id": "fixture-credit", "popularity": 20}}]}
+        responses = {"graph-title-preview": [saved_title, [actor], 100], "graph-person-preview": profile,
+                     "graph-person-add": profile}
+        start = window.process.start
+
+        def fixture(executable, arguments):
+            start(executable, ["-c", "import sys; assert sys.stdin.read() == 'fixture-token'; print(sys.argv[1])",
+                               json.dumps(responses[arguments[-3]])])
+
+        with patch.object(window.process, "start", side_effect=fixture):
+            finished = QSignalSpy(window.process.finished)
+            panel.view.explore_node(root)
+            self.assertTrue(finished.wait(5000))
+            self.assertIn(person, panel.view.preview_nodes)
+            self.assertIn((person, root), panel.view.edges)
+            self.assertEqual(window.library.saved_people(), [])
+            self.assertEqual(window.library.main_cast(root[1]), [])
+
+            panel.view.explore_node(person)
+            self.assertTrue(finished.wait(5000))
+            self.assertIn((person, movie), panel.view.edges)
+            self.assertNotIn((person, root), panel.view.edges)
+            self.assertEqual(len(window.library.graph_titles()), 1)
+            panel.view.add_requested.emit(person)
+            self.assertTrue(finished.wait(5000))
+        saved_id = window.library.person_id("themoviedb.org", person[1])
+        self.assertEqual(window.library.person(saved_id)["name"], actor[1])
+        self.assertIsNone(panel.view.nodes.get(person))
+        self.assertNotIn(("person", saved_id), panel.view.preview_nodes)
+        self.assertTrue(all(finished.at(index)[0] == 0 for index in range(3)), window.output.toPlainText())
 
     def test_clear_graph_rebuilds_from_added_records_and_node_menu_targets_clicked_record(self):
         window = self.window
@@ -801,6 +895,9 @@ main()
         person = ("person", window.library.person_id("themoviedb.org", actor[0]))
         window.library.store_title((movie[1], "Example Movie", "movie", 2021), [actor])
         window.workspace.setCurrentWidget(panel)
+        self.assertEqual(set(graph.nodes), {show, movie})
+        self.assertEqual(graph.edges, {})
+        graph.focus_node(show)
 
         self.assertEqual(len({graph.nodes[key].brush().color().name() for key in (person, movie, show)}), 3)
         self.assertEqual(len({graph.nodes[key].path().elementCount() for key in (person, movie, show)}), 3)
@@ -839,7 +936,7 @@ main()
         panel.show_record(show)
         self.assertEqual(set(graph.nodes), {show, person})
         panel.show_all_button.click()
-        self.assertEqual(set(graph.nodes), {show, person, movie})
+        self.assertEqual(set(graph.nodes), {show, movie})
 
     def test_remove_graph_node_hides_only_neighbors_without_remaining_connections(self):
         window = self.window
@@ -860,7 +957,7 @@ main()
         panel.isolate(actor_key)
         self.assertNotIn(other_key, panel.view.nodes)
         panel.remove_node(actor_key)
-        self.assertEqual(set(panel.view.nodes), {shared_key, other_key, standalone_key})
+        self.assertEqual(set(panel.view.nodes), {shared_key, standalone_key})
         self.assertEqual(len(window.library.main_cast(only[0])), 1)
         panel.refresh()
         self.assertNotIn(only_key, panel.view.nodes)
@@ -873,6 +970,8 @@ main()
         panel.remove_node(actor_key)
         self.assertNotIn(only_key, panel.view.nodes)
         panel.show_all()
+        self.assertEqual(set(panel.view.nodes), {only_key, shared_key, standalone_key})
+        panel.view.focus_node(shared_key)
         self.assertEqual(set(panel.view.nodes), {actor_key, other_key, only_key, shared_key, standalone_key})
 
     def test_scan_link_choice_keeps_same_name_people_separate(self):

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 CONTROLS = {
     "depth": ("Depth", 0, 12, 0),
+    "connection_limit": ("Connections per node", 0, 100, 12),
     "center": ("Center force", 0, 100, 12),
     "repulsion": ("Node repulsion", 0, 200, 85),
     "strength": ("Link strength", 0, 100, 45),
@@ -64,13 +65,15 @@ class Node(QGraphicsPathItem):
         width = self.label.boundingRect().width()
         self.label.setPos(-width / 2, size / 2 + 4)
 
-    def restyle(self, palette):
+    def restyle(self, palette, preview=False):
         color = QColor(NODE_COLORS[NODE_TYPES[self.kind]])
         self.setBrush(color)
         self.label.setBrush(palette.text())
         self.setZValue(2 if self.isSelected() else 1)
-        self.setPen(QPen(palette.text().color(), 2.5) if self.isSelected()
-                    else QPen(color.darker(135), 1))
+        outline = QPen(palette.text().color(), 2.5) if self.isSelected() else QPen(color.darker(135), 1)
+        if preview:
+            outline.setStyle(Qt.DashLine)
+        self.setPen(outline)
 
     def paint(self, painter, option, widget=None):
         painter.setBrush(self.brush())
@@ -85,6 +88,8 @@ class GraphView(QGraphicsView):
     search_requested = Signal(tuple)
     links_requested = Signal(tuple)
     source_requested = Signal(tuple)
+    explore_requested = Signal(tuple)
+    add_requested = Signal(tuple)
 
     def __init__(self):
         super().__init__()
@@ -96,6 +101,7 @@ class GraphView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.nodes = {}
+        self.preview_nodes = set()
         self.edges = {}
         self.degrees = {}
         self.options = DEFAULTS.copy()
@@ -182,7 +188,7 @@ class GraphView(QGraphicsView):
             if active:
                 nearby.update((a, b))
         for key, node in self.nodes.items():
-            node.restyle(self.palette())
+            node.restyle(self.palette(), key in self.preview_nodes)
             node.setOpacity(1 if key in nearby or self.anchor is None else .42)
         if previous != self.anchor:
             self.focused.emit(self.anchor)
@@ -237,6 +243,7 @@ class GraphView(QGraphicsView):
             item = item.parentItem()
         if event.button() == Qt.LeftButton and isinstance(item, Node):
             self.select_node(item.key)
+            self.explore_requested.emit(item.key)
             event.accept()
         elif event.button() in (Qt.LeftButton, Qt.MiddleButton):
             self.pan_position = point
@@ -256,14 +263,20 @@ class GraphView(QGraphicsView):
         menu.addAction("Search", lambda: self.search_requested.emit(key))
         if key[0] == "person":
             menu.addAction("Links…", lambda: self.links_requested.emit(key))
-        elif key[1].startswith(("tmdb:", "tt")):
+        elif key[0] == "title" and key[1].startswith(("tmdb:", "tt")):
             menu.addAction("Open source", lambda: self.source_requested.emit(key))
+        if key in self.preview_nodes:
+            menu.addAction("Add to Graph", lambda: self.add_requested.emit(key))
         menu.addSeparator()
-        menu.addAction("Focus", lambda: self.focus_node(key))
+        menu.addAction("Focus", lambda: self.explore_node(key))
         menu.addAction("Isolate", lambda: self.isolation_requested.emit(key))
         menu.addAction("Remove from Graph", lambda: self.removal_requested.emit(key))
         menu.exec(event.globalPos())
         event.accept()
+
+    def explore_node(self, key):
+        self.focus_node(key)
+        self.explore_requested.emit(key)
 
     def mouseMoveEvent(self, event):
         if self.pan_position is None:

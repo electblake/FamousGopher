@@ -2,7 +2,7 @@
 import json
 import sys
 
-from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA, tmdb_read_title, tmdb_search
+from .api_providers import API_PROVIDERS, TMDB, WIKIPEDIA, tmdb_read, tmdb_read_title, tmdb_search
 from .browser import browser_page
 from .providers import PROVIDERS
 
@@ -28,8 +28,9 @@ def main():
         else:
             result = operation(value)
         print(json.dumps(result))
-    elif action in {"search", "title-read"}:
-        operation = {"search": tmdb_search, "title-read": tmdb_read_title}[action]
+    elif action in {"search", "title-read", "graph-title-preview", "graph-person-preview", "graph-person-add"}:
+        operation = {"search": tmdb_search, "title-read": tmdb_read_title, "graph-title-preview": tmdb_read_title,
+                     "graph-person-preview": tmdb_read, "graph-person-add": tmdb_read}[action]
         print(json.dumps(operation(value, sys.stdin.read())))
 
 

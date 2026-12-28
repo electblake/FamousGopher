@@ -121,6 +121,13 @@ CREATE TABLE IF NOT EXISTS titles (
     kind TEXT NOT NULL,
     year INTEGER
 );
+CREATE TABLE IF NOT EXISTS title_popularity (
+    title_id TEXT PRIMARY KEY NOT NULL REFERENCES titles(source_id),
+    popularity REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS added_graph_titles (
+    title_id TEXT PRIMARY KEY NOT NULL REFERENCES titles(source_id)
+);
 CREATE TABLE IF NOT EXISTS cast_credits (
     title_id TEXT NOT NULL REFERENCES titles(source_id),
     person_id INTEGER NOT NULL REFERENCES people(id),
@@ -485,10 +492,16 @@ class Library:
                 result["performer"] = fields["performer"]
             return result
 
-    def store_title(self, title, cast):
+    def store_title(self, title, cast, *, popularity=None):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(UPSERT_TITLE, title)
+            db.execute("INSERT OR IGNORE INTO added_graph_titles VALUES (?)", (title[0],))
+            if popularity is not None:
+                db.execute("""
+                    INSERT INTO title_popularity VALUES (?, ?)
+                    ON CONFLICT(title_id) DO UPDATE SET popularity = excluded.popularity
+                """, (title[0], popularity))
             for source_id, name, url, billing in cast:
                 provider = urlsplit(url).hostname.removeprefix("www.")
                 person_id = self._person_id(db, provider, source_id, url, name)
@@ -506,7 +519,21 @@ class Library:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
             people = self._people_choices(db)
-            titles = db.execute("SELECT * FROM titles ORDER BY name COLLATE NOCASE, source_id").fetchall()
+            titles = db.execute("""
+                WITH credit_popularity AS (
+                    SELECT title_id, MAX(json_extract(report, '$.popularity')) AS popularity
+                    FROM screen_credit_reports
+                    GROUP BY title_id
+                )
+                SELECT t.*, COALESCE(p.popularity, c.popularity) AS popularity,
+                       c.title_id IS NOT NULL AS from_credits,
+                       a.title_id IS NOT NULL AS added
+                FROM titles AS t
+                LEFT JOIN title_popularity AS p ON p.title_id = t.source_id
+                LEFT JOIN credit_popularity AS c ON c.title_id = t.source_id
+                LEFT JOIN added_graph_titles AS a ON a.title_id = t.source_id
+                ORDER BY t.name COLLATE NOCASE, t.source_id
+            """).fetchall()
             edges = db.execute("""
                 SELECT person_id, title_id FROM cast_credits ORDER BY billing, person_id, title_id
             """).fetchall()

@@ -79,11 +79,15 @@ class Window(QMainWindow):
         self.setCentralWidget(self.workspace)
         search = QWidget()
         self.workspace.addTab(search, "Search")
-        self.graph = GraphPanel(self.library)
+        self.graph = GraphPanel(self.library, self.settings)
+        self.graph_request = None
+        self.graph_lookup = None
         self.graph.title_search_requested.connect(self.search_from_graph)
         self.graph.view.search_requested.connect(self.search_graph_node)
         self.graph.view.links_requested.connect(self.manage_graph_links)
         self.graph.view.source_requested.connect(self.open_graph_source)
+        self.graph.view.explore_requested.connect(self.explore_graph_node)
+        self.graph.view.add_requested.connect(self.add_graph_node)
         self.workspace.addTab(self.graph, "Graph")
         self.active_workspace = search
         self.workspace_history = [search]
@@ -387,6 +391,68 @@ class Window(QMainWindow):
         name = self.library.person(key[1])["name"] if key[0] == "person" else self.graph.descriptions[key][0]
         self.search_from_graph(name)
 
+    def explore_graph_node(self, key):
+        if self.graph.isolated is not None:
+            self.graph.isolate(key)
+        if self.graph_request is None or not self.graph_request[1]:
+            self.graph_request = (key, False)
+        self.start_graph_request()
+
+    def add_graph_node(self, key):
+        self.graph_request = (key, True)
+        self.start_graph_request()
+
+    def start_graph_request(self):
+        if self.graph_request is None or self.process.state() != QProcess.NotRunning or self.browser_command:
+            return
+        key, add = self.graph_request
+        self.graph_request = None
+        if not add and (self.workspace.currentWidget() is not self.graph or self.graph.view.anchor != key):
+            return
+        kind, identifier = key
+        if kind == "title":
+            if identifier.startswith("tmdb:"):
+                action = "title-read" if add else "graph-title-preview"
+                self.request_graph_record(key, action, identifier, add)
+            elif add:
+                self.graph.show_record(key)
+            return
+        if kind == "person":
+            if add and self.library.person(identifier)["scanned"] is not None:
+                self.graph.show_record(key)
+                return
+            sources = self.library.profile_sources(identifier)
+            identifier = next((source["source_id"] for source in sources
+                               if source["provider"] == "themoviedb.org"), None)
+        if identifier is not None:
+            action = "graph-person-add" if add else "graph-person-preview"
+            self.request_graph_record(key, action, identifier, add)
+        elif add:
+            self.graph.show_record(key)
+
+    def request_graph_record(self, key, action, identifier, add):
+        if not add and (self.credentials is None or self.credentials.read() is None):
+            return
+        self.graph_lookup = key
+        self.run_worker(action, TMDB, identifier)
+
+    def preview_graph_title(self, root, cast):
+        previews = []
+        for identifier, name, url, _ in cast:
+            person_id = self.library.linked_person({"id": identifier, "url": url})
+            key = ("person", person_id) if person_id is not None else ("tmdb-person", identifier)
+            previews.append((key, (name, describe(name, "person", None), "person"), None))
+        self.graph.set_preview(root, previews)
+
+    def preview_graph_person(self, root, person):
+        previews = []
+        for credit in person["screen_credits"]:
+            if credit["role"] == "cast":
+                identifier, name, kind, year = credit["title"]
+                previews.append((("title", identifier), (name, describe(name, kind, year), kind),
+                                 credit["report"].get("popularity")))
+        self.graph.set_preview(root, previews)
+
     def manage_graph_links(self, key):
         self.graph.view.focus_node(key)
         self.manage_links()
@@ -643,7 +709,8 @@ class Window(QMainWindow):
         self.action = action
         self.scan_cancelled = False
         self.worker_input = None
-        self.cancel_scan_button.setText("Cancel" if action in {"search", "title-read"} else "Cancel scan")
+        self.cancel_scan_button.setText("Cancel" if action in {"search", "title-read"} or action.startswith("graph-")
+                                        else "Cancel scan")
         self.browser_worker = action in {"open", "scan"} or (action == "api-read" and profile == WIKIPEDIA)
         if profile == TMDB:
             token = self.credentials.read() if self.credentials is not None else None
@@ -659,6 +726,9 @@ class Window(QMainWindow):
             "api-read": "Reading profile…",
             "search": "Searching…",
             "title-read": "Adding to Graph…",
+            "graph-person-add": "Adding to Graph…",
+            "graph-title-preview": "Loading connections…",
+            "graph-person-preview": "Loading connections…",
         }[action]
         self.statusBar().showMessage(message)
         if self.browser_worker:
@@ -729,6 +799,7 @@ class Window(QMainWindow):
         self.statusBar().clearMessage()
         self.statusBar().hide()
         if self.scan_cancelled:
+            self.graph_request = None
             return
         if code != 0 and self.browser_worker and self.browser.endpoint is None:
             self.statusBar().show()
@@ -741,10 +812,24 @@ class Window(QMainWindow):
                 for source_id, name, kind, year, context in results
             ])
         elif self.action == "title-read" and code == 0:
-            title, cast = json.loads(bytes(self.process.readAllStandardOutput()))
-            self.library.store_title(title, cast)
+            title, cast, popularity = json.loads(bytes(self.process.readAllStandardOutput()))
+            self.library.store_title(title, cast, popularity=popularity)
             self.workspace.setCurrentWidget(self.graph)
             self.graph.show_record(("title", title[0]))
+        elif self.action in {"graph-title-preview", "graph-person-preview"} and code == 0:
+            result = json.loads(bytes(self.process.readAllStandardOutput()))
+            root = self.graph_lookup
+            if self.workspace.currentWidget() is self.graph and root == self.graph.view.anchor:
+                if self.action == "graph-title-preview":
+                    self.preview_graph_title(root, result[1])
+                else:
+                    self.preview_graph_person(root, result)
+        elif self.action == "graph-person-add" and code == 0:
+            person = json.loads(bytes(self.process.readAllStandardOutput()))
+            self.scan_target = None
+            person_id = self.save_scan(person)
+            if person_id is not None:
+                self.add_person_to_graph(person_id)
         elif self.action == "api-find" and code == 0:
             results = json.loads(bytes(self.process.readAllStandardOutput()))
             self.choose_result(results)
@@ -756,6 +841,7 @@ class Window(QMainWindow):
                     self.show_person(self.scan_target)
                 if self.pending:
                     self.scan_next()
+        self.start_graph_request()
 
     def choose_result(self, results):
         if len(results) == 1:

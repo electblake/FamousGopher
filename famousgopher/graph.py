@@ -58,6 +58,8 @@ class RecordPicker(QDialog):
         query = self.query.text().strip().casefold()
         self.results.clear()
         for key, (_, description, _) in self.graph.descriptions.items():
+            if key in self.graph.remote_records:
+                continue
             if query in description.casefold() or query == str(key[1]).casefold():
                 item = QListWidgetItem(description, self.results)
                 item.setData(Qt.UserRole, key)
@@ -74,14 +76,18 @@ class RecordPicker(QDialog):
 class GraphPanel(QWidget):
     title_search_requested = Signal(str)
 
-    def __init__(self, library):
+    def __init__(self, library, settings):
         super().__init__()
         self.library = library
+        self.settings = settings
         self.descriptions = {}
         self.neighbors = defaultdict(list)
         self.hidden_nodes = set()
         self.shown_orphans = set()
         self.added_nodes = None
+        self.pinned_nodes = set()
+        self.remote_records = {}
+        self.remote_connections = {}
         self.isolated = None
         self.depth_anchor = None
         self.view = GraphView()
@@ -103,6 +109,10 @@ class GraphPanel(QWidget):
             if key == "depth":
                 field.setSpecialValueText("All")
                 field.valueChanged.connect(self.set_depth)
+            elif key == "connection_limit":
+                field.setSpecialValueText("All")
+                field.setValue(settings.value("graph/connection_limit", default, type=int))
+                field.valueChanged.connect(self.set_connection_limit)
             else:
                 field.valueChanged.connect(lambda value, key=key: self.view.set_option(key, value))
             self.inputs[key] = field
@@ -142,13 +152,17 @@ class GraphPanel(QWidget):
             self.connections.setText("Credits" if focus[0] == "person" else "Main cast")
 
     def selection_changed(self, focus):
-        if self.inputs["depth"].value() and self.isolated is None and focus != self.depth_anchor:
+        if self.isolated is None and focus != self.depth_anchor:
             self.refresh()
         self.update_connections(focus)
 
     def set_depth(self, depth):
         if depth == 0:
             self.isolated = None
+        self.refresh()
+
+    def set_connection_limit(self, limit):
+        self.settings.setValue("graph/connection_limit", limit)
         self.refresh()
 
     def remove_node(self, key):
@@ -174,28 +188,37 @@ class GraphPanel(QWidget):
 
     def reset_visibility(self):
         self.hidden_nodes.clear()
+        self.pinned_nodes.clear()
+        self.remote_records.clear()
+        self.remote_connections.clear()
         self.isolated = None
         with QSignalBlocker(self.inputs["depth"]):
             self.inputs["depth"].setValue(0)
+        self.view.scene().clearSelection()
         self.refresh()
 
     def show_record(self, key):
         if self.added_nodes is not None:
             self.added_nodes.add(key)
+        else:
+            self.pinned_nodes.add(key)
         self.hidden_nodes.discard(key)
         if key not in self.view.nodes:
             self.isolated = None
         self.refresh(key)
 
+    def set_preview(self, root, records):
+        self.remote_records.update({key: record for key, record, _ in records if key not in self.descriptions})
+        self.remote_connections[root] = [(key, popularity) for key, _, popularity in records]
+        self.refresh()
+
     def populate_connections(self):
         self.connection_menu.clear()
         keys = self.neighbors[self.view.anchor]
-        if self.view.anchor[0] == "person":
-            keys = sorted(keys, key=lambda key: self.descriptions[key][0].casefold())
         for key in keys:
             _, label, _ = self.descriptions[key]
             action = self.connection_menu.addAction(label)
-            action.triggered.connect(lambda checked=False, target=key: self.view.focus_node(target))
+            action.triggered.connect(lambda checked=False, target=key: self.view.explore_node(target))
 
     def refresh(self, focus=None):
         people, titles, credits = self.library.graph_snapshot()
@@ -209,44 +232,89 @@ class GraphPanel(QWidget):
                 title["name"], describe(title["name"], title["kind"], title["year"]), title["kind"])
             for title in titles
         })
+        self.remote_records = {key: record for key, record in self.remote_records.items()
+                               if key not in self.descriptions}
+        self.descriptions.update(self.remote_records)
         self.neighbors = defaultdict(list)
         links = set()
-        severed = set()
+        disconnected = {("title", title["source_id"]) for title in titles if title["from_credits"]}
         for credit in credits:
             person, title = ("person", credit["person_id"]), ("title", credit["title_id"])
             if person in self.hidden_nodes or title in self.hidden_nodes:
-                severed.update((person, title))
+                disconnected.update((person, title))
                 continue
             links.add((person, title))
             self.neighbors[person].append(title)
             self.neighbors[title].append(person)
-        # Test remaining connections before applying isolation or depth.
-        orphans = severed - self.neighbors.keys() - self.hidden_nodes
+        popularity = {("title", title["source_id"]): title["popularity"] for title in titles}
+        root = self.isolated or focus or self.view.anchor
+        if root in self.descriptions and root not in self.hidden_nodes:
+            remote = self.remote_connections.get(root, ())
+            for neighbor, score in remote:
+                if neighbor in self.hidden_nodes or neighbor not in self.descriptions:
+                    continue
+                if self.descriptions[neighbor][2] != "person" and score is not None:
+                    popularity[neighbor] = score
+                edge = (neighbor, root) if root[0] == "title" else (root, neighbor)
+                if edge not in links:
+                    links.add(edge)
+                    self.neighbors[root].append(neighbor)
+                    self.neighbors[neighbor].append(root)
+            if root[0] == "title" and remote:
+                ordered = list(dict.fromkeys([key for key, _ in remote if key in self.neighbors[root]]
+                                             + self.neighbors[root]))
+                self.neighbors[root] = ordered
+        for key, neighbors in self.neighbors.items():
+            if self.descriptions[key][2] == "person":
+                neighbors.sort(key=lambda title: (popularity.get(title) is None,
+                                                   -(popularity.get(title) or 0)))
+        limit = self.inputs["connection_limit"].value()
+        if limit:
+            preferred = {key: set(neighbors[:limit]) for key, neighbors in self.neighbors.items()}
+            limited = {(person, title) for person, title in links
+                       if title in preferred[person] and person in preferred[title]}
+            disconnected.update(key for link in links - limited for key in link)
+            self.neighbors = defaultdict(list, {
+                key: kept for key, neighbors in self.neighbors.items()
+                if (kept := [neighbor for neighbor in neighbors[:limit] if key in preferred[neighbor]])
+            })
+            links = limited
+        # Check for disconnected records before applying isolation or depth.
+        orphans = disconnected - self.neighbors.keys() - self.hidden_nodes
         self.shown_orphans.intersection_update(orphans)
         if focus in orphans:
             self.shown_orphans.add(focus)
-        visible = self.descriptions.keys() - self.hidden_nodes - (orphans - self.shown_orphans)
-        if self.added_nodes is not None:
-            neighbors = {neighbor for key in self.added_nodes for neighbor in self.neighbors[key]}
-            visible &= self.added_nodes | neighbors
-        if self.isolated not in visible:
+        available = self.descriptions.keys() - self.hidden_nodes
+        if self.added_nodes is None:
+            roots = {("person", row["id"]) for row in self.library.saved_people()}
+            roots.update(("title", title["source_id"]) for title in titles if title["added"] or not title["from_credits"])
+            roots |= self.pinned_nodes
+        else:
+            roots = self.added_nodes
+        visible = roots & available
+        if self.isolated not in available:
             self.isolated = None
         self.depth_anchor = focus if focus is not None else self.view.anchor
         depth = self.inputs["depth"].value()
-        root = self.isolated or self.depth_anchor
-        if root in visible and depth:
+        links_to_show = set()
+        if root in available:
             reached = {root}
             frontier = reached
-            for _ in range(depth):
+            for _ in range(depth or 1):
+                links_to_show.update((key, neighbor) if key[0] != "title" else (neighbor, key)
+                                     for key in frontier for neighbor in self.neighbors[key])
                 frontier = {neighbor for key in frontier for neighbor in self.neighbors[key]} - reached
                 reached |= frontier
                 if not frontier:
                     break
-            visible = reached
+            visible = reached if self.isolated is not None else visible | reached
+        visible -= orphans - self.shown_orphans - {root}
+        links &= links_to_show
         self.neighbors = {key: [neighbor for neighbor in self.neighbors[key] if neighbor in visible]
                           for key in visible}
         descriptions = {key: value for key, value in self.descriptions.items() if key in visible}
         links = {(a, b) for a, b in links if a in visible and b in visible}
+        self.view.preview_nodes = visible - roots
         self.show_all_button.setVisible(bool(self.added_nodes is not None or self.hidden_nodes
                                             or self.isolated is not None or depth))
         self.clear_button.setEnabled(bool(visible))

@@ -263,7 +263,7 @@ def tmdb_read_title(source_id, token):
         (str(entry["id"]), entry["name"], f"https://{TMDB}/person/{entry['id']}", entry["order"])
         for entry in data["credits"]["cast"]
     ]
-    return title, cast
+    return title, cast, data.get("popularity")
 
 
 def tmdb_read(person_id, token):
