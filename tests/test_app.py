@@ -859,8 +859,11 @@ main()
         start = window.process.start
 
         def fixture(executable, arguments):
+            response = responses[arguments[-3]]
+            if arguments[-3:] == ["graph-title-preview", TMDB, movie[1]]:
+                response = [[movie[1], "Why Him?", "movie", 2016], [actor], 20]
             start(executable, ["-c", "import sys; assert sys.stdin.read() == 'fixture-token'; print(sys.argv[1])",
-                               json.dumps(responses[arguments[-3]])])
+                               json.dumps(response)])
 
         with patch.object(window.process, "start", side_effect=fixture):
             finished = QSignalSpy(window.process.finished)
@@ -876,13 +879,29 @@ main()
             self.assertIn((person, movie), panel.view.edges)
             self.assertNotIn((person, root), panel.view.edges)
             self.assertEqual(len(window.library.graph_titles()), 1)
+
+            panel.view.explore_node(movie)
+            self.assertTrue(finished.wait(5000))
+            self.assertEqual(panel.view.anchor, movie)
+            panel.back_button.click()
+            self.assertEqual(panel.view.anchor, person)
+            self.assertEqual(set(panel.view.edges), {(person, movie)})
+            panel.back_button.click()
+            self.assertEqual(panel.view.anchor, root)
+            self.assertEqual(set(panel.view.edges), {(person, root)})
+            self.assertFalse(panel.back_button.isEnabled())
+            self.assertEqual(window.process.state(), QProcess.NotRunning)
+            self.assertEqual(finished.count(), 3)
+            self.assertEqual(window.library.saved_people(), [])
+            self.assertEqual(len(window.library.graph_titles()), 1)
+
             panel.view.add_requested.emit(person)
             self.assertTrue(finished.wait(5000))
         saved_id = window.library.person_id("themoviedb.org", person[1])
         self.assertEqual(window.library.person(saved_id)["name"], actor[1])
         self.assertIsNone(panel.view.nodes.get(person))
         self.assertNotIn(("person", saved_id), panel.view.preview_nodes)
-        self.assertTrue(all(finished.at(index)[0] == 0 for index in range(3)), window.output.toPlainText())
+        self.assertTrue(all(finished.at(index)[0] == 0 for index in range(4)), window.output.toPlainText())
 
     def test_clear_graph_rebuilds_from_added_records_and_node_menu_targets_clicked_record(self):
         window = self.window

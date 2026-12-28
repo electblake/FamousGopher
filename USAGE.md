@@ -46,7 +46,7 @@ Select nodes in Graph or choose a connected record from **Main cast** or **Credi
 
 To focus a saved person in Graph, select the person in **People** and click **Add to Graph**. The same action is available by right-clicking the person’s row.
 
-Click a Graph node to preview its cast or credits. When the node has a TMDB ID and a token is configured, FamousGopher loads connections from TMDB. Preview nodes have dashed outlines. Right-click one and choose **Add to Graph** to keep it. **Clear Graph** empties the view. Use **Add…** to choose a saved record or **Show all** to restore saved people and added titles. Under **Layout**, **Connections per node** defaults to 12 and offers **All**. Credits are ranked by title popularity and cast by billing. People are circles, movies are squares, and TV shows are hexagons.
+Click a Graph node to preview its cast or credits. When the node has a TMDB ID and a token is configured, FamousGopher loads connections from TMDB. Use **Back** to return to the previous node and its preview. Preview nodes have dashed outlines. Right-click one and choose **Add to Graph** to keep it. **Clear Graph** empties the view. Use **Add…** to choose a saved record or **Show all** to restore saved people and added titles. Under **Layout**, **Connections per node** defaults to 12 and offers **All**. Credits are ranked by title popularity and cast by billing. People are circles, movies are squares, and TV shows are hexagons.
 
 ## Windows installer
 

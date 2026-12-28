@@ -90,6 +90,8 @@ class GraphPanel(QWidget):
         self.remote_connections = {}
         self.isolated = None
         self.depth_anchor = None
+        self.navigation_focus = None
+        self.back_history = []
         self.view = GraphView()
         self.view.focused.connect(self.selection_changed)
         self.view.removal_requested.connect(self.remove_node)
@@ -126,7 +128,9 @@ class GraphPanel(QWidget):
         self.show_all_button.hide()
         self.clear_button = button("Clear Graph", self.clear_graph)
         self.clear_button.setEnabled(False)
-        toolbar = row(button("Add…", self.picker.open), self.clear_button, self.show_all_button)
+        self.back_button = button("Back", self.go_back)
+        self.back_button.setEnabled(False)
+        toolbar = row(self.back_button, button("Add…", self.picker.open), self.clear_button, self.show_all_button)
         toolbar.addStretch(1)
         self.connections = QPushButton()
         self.connections.hide()
@@ -152,9 +156,32 @@ class GraphPanel(QWidget):
             self.connections.setText("Credits" if focus[0] == "person" else "Main cast")
 
     def selection_changed(self, focus):
+        if focus != self.navigation_focus:
+            if focus is not None and self.navigation_focus is not None:
+                self.back_history.append(self.navigation_focus)
+            self.navigation_focus = focus
         if self.isolated is None and focus != self.depth_anchor:
             self.refresh()
         self.update_connections(focus)
+        self.update_back()
+
+    def update_back(self):
+        while self.back_history:
+            key = self.back_history[-1]
+            if key != self.navigation_focus and key in self.descriptions and key not in self.hidden_nodes:
+                break
+            self.back_history.pop()
+        self.back_button.setEnabled(bool(self.back_history))
+
+    def go_back(self):
+        self.update_back()
+        if not self.back_history:
+            return
+        key = self.back_history.pop()
+        self.navigation_focus = key
+        if self.isolated is not None:
+            self.isolated = key
+        self.refresh(key)
 
     def set_depth(self, depth):
         if depth == 0:
@@ -191,6 +218,8 @@ class GraphPanel(QWidget):
         self.pinned_nodes.clear()
         self.remote_records.clear()
         self.remote_connections.clear()
+        self.back_history.clear()
+        self.navigation_focus = None
         self.isolated = None
         with QSignalBlocker(self.inputs["depth"]):
             self.inputs["depth"].setValue(0)
@@ -320,3 +349,4 @@ class GraphPanel(QWidget):
         self.clear_button.setEnabled(bool(visible))
         self.view.refresh(descriptions, links, focus if focus in visible else None)
         self.update_connections(self.view.anchor)
+        self.update_back()
