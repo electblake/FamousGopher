@@ -57,7 +57,7 @@ class RecordPicker(QDialog):
     def populate(self):
         query = self.query.text().strip().casefold()
         self.results.clear()
-        for key, (_, description) in self.graph.descriptions.items():
+        for key, (_, description, _) in self.graph.descriptions.items():
             if query in description.casefold() or query == str(key[1]).casefold():
                 item = QListWidgetItem(description, self.results)
                 item.setData(Qt.UserRole, key)
@@ -80,6 +80,8 @@ class GraphPanel(QWidget):
         self.descriptions = {}
         self.neighbors = defaultdict(list)
         self.hidden_nodes = set()
+        self.shown_orphans = set()
+        self.added_nodes = None
         self.isolated = None
         self.depth_anchor = None
         self.view = GraphView()
@@ -112,7 +114,9 @@ class GraphPanel(QWidget):
 
         self.show_all_button = button("Show all", self.show_all)
         self.show_all_button.hide()
-        toolbar = row(button("Add…", self.picker.open), self.show_all_button)
+        self.clear_button = button("Clear Graph", self.clear_graph)
+        self.clear_button.setEnabled(False)
+        toolbar = row(button("Add…", self.picker.open), self.clear_button, self.show_all_button)
         toolbar.addStretch(1)
         self.connections = QPushButton()
         self.connections.hide()
@@ -161,6 +165,14 @@ class GraphPanel(QWidget):
         self.refresh(key)
 
     def show_all(self):
+        self.added_nodes = None
+        self.reset_visibility()
+
+    def clear_graph(self):
+        self.added_nodes = set()
+        self.reset_visibility()
+
+    def reset_visibility(self):
         self.hidden_nodes.clear()
         self.isolated = None
         with QSignalBlocker(self.inputs["depth"]):
@@ -168,6 +180,8 @@ class GraphPanel(QWidget):
         self.refresh()
 
     def show_record(self, key):
+        if self.added_nodes is not None:
+            self.added_nodes.add(key)
         self.hidden_nodes.discard(key)
         if key not in self.view.nodes:
             self.isolated = None
@@ -179,7 +193,7 @@ class GraphPanel(QWidget):
         if self.view.anchor[0] == "person":
             keys = sorted(keys, key=lambda key: self.descriptions[key][0].casefold())
         for key in keys:
-            _, label = self.descriptions[key]
+            _, label, _ = self.descriptions[key]
             action = self.connection_menu.addAction(label)
             action.triggered.connect(lambda checked=False, target=key: self.view.focus_node(target))
 
@@ -187,24 +201,34 @@ class GraphPanel(QWidget):
         people, titles, credits = self.library.graph_snapshot()
         labels = person_labels(people)
         self.descriptions = {
-            ("person", person["id"]): (labels[person["id"]], labels[person["id"]])
+            ("person", person["id"]): (labels[person["id"]], labels[person["id"]], "person")
             for person in people
         }
         self.descriptions.update({
             ("title", title["source_id"]): (
-                title["name"], describe(title["name"], title["kind"], title["year"]))
+                title["name"], describe(title["name"], title["kind"], title["year"]), title["kind"])
             for title in titles
         })
         self.neighbors = defaultdict(list)
         links = set()
+        severed = set()
         for credit in credits:
             person, title = ("person", credit["person_id"]), ("title", credit["title_id"])
             if person in self.hidden_nodes or title in self.hidden_nodes:
+                severed.update((person, title))
                 continue
             links.add((person, title))
             self.neighbors[person].append(title)
             self.neighbors[title].append(person)
-        visible = self.descriptions.keys() - self.hidden_nodes
+        # Test remaining connections before applying isolation or depth.
+        orphans = severed - self.neighbors.keys() - self.hidden_nodes
+        self.shown_orphans.intersection_update(orphans)
+        if focus in orphans:
+            self.shown_orphans.add(focus)
+        visible = self.descriptions.keys() - self.hidden_nodes - (orphans - self.shown_orphans)
+        if self.added_nodes is not None:
+            neighbors = {neighbor for key in self.added_nodes for neighbor in self.neighbors[key]}
+            visible &= self.added_nodes | neighbors
         if self.isolated not in visible:
             self.isolated = None
         self.depth_anchor = focus if focus is not None else self.view.anchor
@@ -223,6 +247,8 @@ class GraphPanel(QWidget):
                           for key in visible}
         descriptions = {key: value for key, value in self.descriptions.items() if key in visible}
         links = {(a, b) for a, b in links if a in visible and b in visible}
-        self.show_all_button.setVisible(bool(self.hidden_nodes or self.isolated is not None or depth))
+        self.show_all_button.setVisible(bool(self.added_nodes is not None or self.hidden_nodes
+                                            or self.isolated is not None or depth))
+        self.clear_button.setEnabled(bool(visible))
         self.view.refresh(descriptions, links, focus if focus in visible else None)
         self.update_connections(self.view.anchor)

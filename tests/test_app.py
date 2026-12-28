@@ -13,7 +13,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QContextMenuEvent, QDesktopServices
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMessageBox, QTabBar
 
 from famousgopher.api_providers import TMDB, WIKIDATA
@@ -776,7 +776,6 @@ main()
                 instance.exec.side_effect = lambda _: next(
                     call.args[1] for call in instance.addAction.call_args_list if call.args[0] == label)()
                 position = graph.mapFromScene(graph.nodes[show].pos())
-                from PySide6.QtGui import QContextMenuEvent
                 graph.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, position,
                                                           graph.viewport().mapToGlobal(position)))
                 self.assertTrue(instance.exec.called)
@@ -790,6 +789,91 @@ main()
         self.assertEqual(len(window.library.main_cast(show[1])), 1)
         panel.show_all()
         self.assertEqual(len(graph.nodes), 4)
+
+    def test_clear_graph_rebuilds_from_added_records_and_node_menu_targets_clicked_record(self):
+        window = self.window
+        panel = window.graph
+        graph = panel.view
+        actor = ("1", "Example Actor", f"https://{TMDB}/person/1", 0)
+        show = ("title", "tmdb:tv:2")
+        movie = ("title", "tmdb:movie:3")
+        window.library.store_title((show[1], "Example Show", "tvSeries", 2020), [actor])
+        person = ("person", window.library.person_id("themoviedb.org", actor[0]))
+        window.library.store_title((movie[1], "Example Movie", "movie", 2021), [actor])
+        window.workspace.setCurrentWidget(panel)
+
+        self.assertEqual(len({graph.nodes[key].brush().color().name() for key in (person, movie, show)}), 3)
+        self.assertEqual(len({graph.nodes[key].path().elementCount() for key in (person, movie, show)}), 3)
+
+        def choose_action(key, label):
+            graph.clock.stop()
+            graph.centerOn(graph.nodes[key])
+            position = graph.mapFromScene(graph.nodes[key].pos())
+            with patch("famousgopher.graph_view.QMenu") as menu:
+                menu.return_value.exec.side_effect = lambda _: next(
+                    call.args[1] for call in menu.return_value.addAction.call_args_list if call.args[0] == label)()
+                graph.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, position,
+                                                          graph.viewport().mapToGlobal(position)))
+                self.assertTrue(menu.return_value.exec.called)
+
+        with patch.object(window, "search_catalog") as search:
+            choose_action(show, "Search")
+        search.assert_called_once_with()
+        self.assertEqual(window.query.text(), "Example Show")
+        self.assertEqual(window.workspace.currentIndex(), 0)
+        window.workspace.setCurrentWidget(panel)
+        with patch.object(QDesktopServices, "openUrl") as open_url:
+            choose_action(movie, "Open source")
+        self.assertEqual(open_url.call_args.args[0].toString(), f"https://{TMDB}/movie/3")
+        with patch.object(window, "manage_links") as links:
+            choose_action(person, "Links…")
+        links.assert_called_once_with()
+        self.assertEqual(window.shown_person, person[1])
+
+        panel.clear_button.click()
+        self.assertEqual(graph.nodes, {})
+        self.assertEqual(graph.edges, {})
+        self.assertEqual(len(window.library.main_cast(show[1])), 1)
+        panel.refresh()
+        self.assertEqual(graph.nodes, {})
+        panel.show_record(show)
+        self.assertEqual(set(graph.nodes), {show, person})
+        panel.show_all_button.click()
+        self.assertEqual(set(graph.nodes), {show, person, movie})
+
+    def test_remove_graph_node_hides_only_neighbors_without_remaining_connections(self):
+        window = self.window
+        panel = window.graph
+        actor = ("1", "Example Actor", f"https://{TMDB}/person/1", 0)
+        other_actor = ("2", "Other Actor", f"https://{TMDB}/person/2", 1)
+        only = ("tmdb:movie:2", "One Credit", "movie", 2020)
+        shared = ("tmdb:tv:3", "Shared Credit", "tvSeries", 2021)
+        standalone = ("tmdb:movie:4", "No Cast", "movie", 2022)
+        window.library.store_title(only, [actor])
+        window.library.store_title(shared, [actor, other_actor])
+        window.library.store_title(standalone, [])
+        actor_key = ("person", window.library.person_id("themoviedb.org", actor[0]))
+        other_key = ("person", window.library.person_id("themoviedb.org", other_actor[0]))
+        only_key, shared_key, standalone_key = (("title", title[0]) for title in (only, shared, standalone))
+
+        window.workspace.setCurrentWidget(panel)
+        panel.isolate(actor_key)
+        self.assertNotIn(other_key, panel.view.nodes)
+        panel.remove_node(actor_key)
+        self.assertEqual(set(panel.view.nodes), {shared_key, other_key, standalone_key})
+        self.assertEqual(len(window.library.main_cast(only[0])), 1)
+        panel.refresh()
+        self.assertNotIn(only_key, panel.view.nodes)
+        panel.show_record(only_key)
+        self.assertIn(only_key, panel.view.nodes)
+
+        panel.show_record(actor_key)
+        self.assertIn((actor_key, only_key), panel.view.edges)
+        self.assertIn((actor_key, shared_key), panel.view.edges)
+        panel.remove_node(actor_key)
+        self.assertNotIn(only_key, panel.view.nodes)
+        panel.show_all()
+        self.assertEqual(set(panel.view.nodes), {actor_key, other_key, only_key, shared_key, standalone_key})
 
     def test_scan_link_choice_keeps_same_name_people_separate(self):
         window = self.window
@@ -962,6 +1046,12 @@ main()
 
         with browser_context(self.root, headless=True) as browser:
             page = browser.pages[0]
+            wait_for_url = page.wait_for_url
+
+            def choose_result(*args, **kwargs):
+                page.get_by_role("link", name="Example Person").click()
+                wait_for_url(*args, **kwargs)
+
             for host, path, html in (
                 (BODYSIZEX, "/example/", """
                     <h1 class="post-title">Example Person</h1>
@@ -984,11 +1074,12 @@ main()
             ):
                 url = f"https://{host}{path}"
                 page.route(f"https://{host}/?s=Example+Person", lambda route: route.fulfill(
-                    content_type="text/html", body=f'<article><h2 class="post-title"><a href="{url}">Example Person'
-                    '</a></h2></article><script>setTimeout(() => document.querySelector("a").click(), 300)</script>'))
+                    content_type="text/html",
+                    body=f'<article><h2 class="post-title"><a href="{url}">Example Person</a></h2></article>'))
                 page.route(url, lambda route: route.fulfill(
                     content_type="text/html", body=f'<link rel="canonical" href="{url}">{html}'))
-                person = PROVIDERS[host](page, "Example Person")
+                with patch.object(page, "wait_for_url", side_effect=choose_result):
+                    person = PROVIDERS[host](page, "Example Person")
                 if host == BODYSIZEX:
                     self.assertEqual(person["personal_details"], {})
                     person_id = self.window.save_scan(person)

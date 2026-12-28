@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import qt_themes
-from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt
-from PySide6.QtGui import QActionGroup, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, Qt, QUrl
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QDockWidget, QLabel, QLineEdit, QListWidget,
@@ -81,6 +81,9 @@ class Window(QMainWindow):
         self.workspace.addTab(search, "Search")
         self.graph = GraphPanel(self.library)
         self.graph.title_search_requested.connect(self.search_from_graph)
+        self.graph.view.search_requested.connect(self.search_graph_node)
+        self.graph.view.links_requested.connect(self.manage_graph_links)
+        self.graph.view.source_requested.connect(self.open_graph_source)
         self.workspace.addTab(self.graph, "Graph")
         self.active_workspace = search
         self.workspace_history = [search]
@@ -379,6 +382,23 @@ class Window(QMainWindow):
         self.query.setFocus()
         if query and self.search.isEnabled():
             self.search_catalog()
+
+    def search_graph_node(self, key):
+        name = self.library.person(key[1])["name"] if key[0] == "person" else self.graph.descriptions[key][0]
+        self.search_from_graph(name)
+
+    def manage_graph_links(self, key):
+        self.graph.view.focus_node(key)
+        self.manage_links()
+
+    def open_graph_source(self, key):
+        source_id = key[1]
+        if source_id.startswith("tmdb:"):
+            _, media, identifier = source_id.split(":")
+            url = f"https://{TMDB}/{media}/{identifier}"
+        else:
+            url = f"https://www.imdb.com/title/{source_id}/"
+        QDesktopServices.openUrl(QUrl(url))
 
     def search_catalog(self):
         self.clear_matches()

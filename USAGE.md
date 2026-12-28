@@ -46,7 +46,7 @@ Select nodes in Graph or choose a connected record from **Main cast** or **Credi
 
 To focus a saved person in Graph, select the person in **People** and click **Add to Graph**. The same action is available by right-clicking the person’s row.
 
-Right-click a node to isolate it or remove it from the current graph. Use **Show all** to restore the full graph. **Layout** has controls for depth, link strength, and link distance. Nodes grow with the number of visible connections.
+Right-click a node to search for it, manage a person's links, open a title's source, focus, isolate, or remove it. **Clear Graph** empties the view. Use **Add…** to start from a saved record or **Show all** to restore the full graph. **Layout** has controls for depth, link strength, and link distance. People are circles, movies are squares, and TV shows are hexagons. Nodes grow with the number of visible connections.
 
 ## Windows installer
 

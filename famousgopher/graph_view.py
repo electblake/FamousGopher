@@ -18,18 +18,27 @@ CONTROLS = {
     "size": ("Node size", 8, 40, 18),
 }
 DEFAULTS = {key: limits[-1] for key, limits in CONTROLS.items()}
+NODE_COLORS = {
+    "person": "#418dc7",
+    "movie": "#df994f",
+    "tvSeries": "#a985d9",
+}
+NODE_TYPES = {"person": "person", "movie": "movie", "tvMovie": "movie",
+              "tvSeries": "tvSeries", "tvMiniSeries": "tvSeries"}
 
 
 class Node(QGraphicsPathItem):
-    def __init__(self, key):
+    def __init__(self, key, kind):
         super().__init__()
         self.key = key
+        self.kind = kind
         self.velocity = QPointF()
         self.setFlag(QGraphicsItem.ItemIsSelectable)
         self.label = QGraphicsSimpleTextItem(self)
         self.label.setAcceptedMouseButtons(Qt.NoButton)
 
-    def describe(self, name, description):
+    def describe(self, name, description, kind):
+        self.kind = kind
         metrics = QFontMetrics(self.label.font())
         self.label.setText(metrics.elidedText(name, Qt.ElideRight, 164))
         self.setToolTip(description)
@@ -37,8 +46,18 @@ class Node(QGraphicsPathItem):
     def resize(self, size):
         bounds = QRectF(-size / 2, -size / 2, size, size)
         path = QPainterPath()
-        if self.key[0] == "person":
+        shape = NODE_TYPES[self.kind]
+        if shape == "person":
             path.addEllipse(bounds)
+        elif shape == "tvSeries":
+            side = size / 2
+            path.moveTo(-side, 0)
+            path.lineTo(-side / 2, -side)
+            path.lineTo(side / 2, -side)
+            path.lineTo(side, 0)
+            path.lineTo(side / 2, side)
+            path.lineTo(-side / 2, side)
+            path.closeSubpath()
         else:
             path.addRoundedRect(bounds, 3, 3)
         self.setPath(path)
@@ -46,7 +65,7 @@ class Node(QGraphicsPathItem):
         self.label.setPos(-width / 2, size / 2 + 4)
 
     def restyle(self, palette):
-        color = QColor("#418dc7") if self.key[0] == "person" else QColor("#df994f")
+        color = QColor(NODE_COLORS[NODE_TYPES[self.kind]])
         self.setBrush(color)
         self.label.setBrush(palette.text())
         self.setZValue(2 if self.isSelected() else 1)
@@ -63,6 +82,9 @@ class GraphView(QGraphicsView):
     focused = Signal(object)
     removal_requested = Signal(tuple)
     isolation_requested = Signal(tuple)
+    search_requested = Signal(tuple)
+    links_requested = Signal(tuple)
+    source_requested = Signal(tuple)
 
     def __init__(self):
         super().__init__()
@@ -113,7 +135,7 @@ class GraphView(QGraphicsView):
         self.degrees = {key: len(neighbors) for key, neighbors in adjacent.items()}
         missing = descriptions.keys() - self.nodes.keys()
         if focus in missing:
-            self.add_node(focus, self.mapToScene(self.viewport().rect().center()))
+            self.add_node(focus, descriptions[focus][2], self.mapToScene(self.viewport().rect().center()))
             missing.remove(focus)
         center = self.nodes[self.anchor].pos() if self.anchor in self.nodes else QPointF()
         for index, key in enumerate(sorted(missing)):
@@ -122,10 +144,10 @@ class GraphView(QGraphicsView):
             origin = sum(neighbors, QPointF()) / len(neighbors) if neighbors else center
             angle = index * 2.399963
             radius = self.options["distance"] * (.45 + .28 * sqrt(index + 1))
-            self.add_node(key, origin + QPointF(cos(angle), sin(angle)) * radius)
-        for key, (name, description) in descriptions.items():
+            self.add_node(key, descriptions[key][2], origin + QPointF(cos(angle), sin(angle)) * radius)
+        for key, (name, description, kind) in descriptions.items():
             node = self.nodes[key]
-            node.describe(name, description)
+            node.describe(name, description, kind)
             node.resize(self.node_size(key))
 
         pen = self.edge_pen()
@@ -141,8 +163,8 @@ class GraphView(QGraphicsView):
         if changed or focus is not None:
             self.wake()
 
-    def add_node(self, key, position):
-        node = Node(key)
+    def add_node(self, key, kind, position):
+        node = Node(key, kind)
         node.setPos(position)
         self.scene().addItem(node)
         self.nodes[key] = node
@@ -229,9 +251,17 @@ class GraphView(QGraphicsView):
             item = item.parentItem()
         if not isinstance(item, Node):
             return
+        key = item.key
         menu = QMenu(self)
-        menu.addAction("Isolate", lambda: self.isolation_requested.emit(item.key))
-        menu.addAction("Remove from Graph", lambda: self.removal_requested.emit(item.key))
+        menu.addAction("Search", lambda: self.search_requested.emit(key))
+        if key[0] == "person":
+            menu.addAction("Links…", lambda: self.links_requested.emit(key))
+        elif key[1].startswith(("tmdb:", "tt")):
+            menu.addAction("Open source", lambda: self.source_requested.emit(key))
+        menu.addSeparator()
+        menu.addAction("Focus", lambda: self.focus_node(key))
+        menu.addAction("Isolate", lambda: self.isolation_requested.emit(key))
+        menu.addAction("Remove from Graph", lambda: self.removal_requested.emit(key))
         menu.exec(event.globalPos())
         event.accept()
 
