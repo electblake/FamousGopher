@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-28
+
+### Added
+
+- Added temporary cast and credit previews when selecting a Graph node, with an option to add a previewed record.
+- Added a saved Graph connection limit that defaults to 12 per node.
+
+### Changed
+
+- Kept Graph focused on added records and the selected node’s connections.
+- Ranked credits by title popularity and cast by billing.
+
 ## [0.21.0] - 2026-12-28
 
 ### Added
