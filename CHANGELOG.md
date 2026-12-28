@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-28
+
+### Added
+
+- Added in-app TMDB search results for people, movies, and TV shows.
+- Added title and cast loading from TMDB and Graph controls for isolation, removal, and depth.
+
+### Changed
+
+- Sized Graph nodes by their visible connections.
+- Saved scans directly when the source identifies an existing person or the result has no plausible match.
+- Kept the saved TMDB token visible in settings and added a control to hide it.
+
+### Fixed
+
+- Restored Search when Chrome closes during an IMDb scan.
+
+### Removed
+
+- Removed dataset import and library export commands.
+
 ## [0.19.0] - 2026-12-23
 
 ### Added
